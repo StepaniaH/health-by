@@ -38,7 +38,17 @@ export function renderBodyPage(day, insights, trends) {
   const valid = points.filter((point) => point.value !== null && point.value !== undefined);
   let weightChart = null;
   if (valid.length >= 2) {
-    weightChart = lineChart({ points, color: "var(--m-body)", unit: " kg", width: 640, height: 120, ariaLabel: t("web.dashboard.renderBodyPage.5a8a11d92", {days: days}) });
+    weightChart = lineChart({
+      points,
+      color: "var(--m-body)",
+      unit: " kg",
+      width: 960,
+      height: 140,
+      yAxis: true,
+      xAxis: true,
+      yFormat: (value) => `${num(value, 1)} kg`,
+      ariaLabel: t("web.dashboard.renderBodyPage.5a8a11d92", {days: days}),
+    });
   }
   if (weightChart) {
     trendHost.appendChild(h("div", { class: "chart-head" }, [

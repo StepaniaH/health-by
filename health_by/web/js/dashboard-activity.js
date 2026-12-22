@@ -141,7 +141,7 @@ export function renderActivityPage(day, insights, trends, goals) {
   if (weekdayRows.some((row) => row.steps_avg !== null && row.steps_avg !== undefined)) {
     const labels = [t("web.dashboard.renderActivityPage.c430f4c12"), t("web.dashboard.renderActivityPage.d1378a68e"), t("web.dashboard.renderActivityPage.296116896"), t("web.dashboard.renderActivityPage.e9d3b01a5"), t("web.dashboard.renderActivityPage.572388f3b"), t("web.dashboard.renderActivityPage.f9aa11dbb"), t("web.dashboard.renderActivityPage.ee239f394")];
     const points = weekdayRows.map((row) => ({ label: labels[row.weekday], value: row.steps_avg }));
-    const chart = barChart({ points, color: "var(--m-steps)", unit: t("web.dashboard.renderActivityPage.e010e3f57"), width: 460, height: 150, ariaLabel: t("web.dashboard.renderActivityPage.bf4397bb1"), axisLabels: true, yAxis: true });
+    const chart = barChart({ points, color: "var(--m-steps)", unit: t("web.dashboard.renderActivityPage.e010e3f57"), width: 960, height: 150, ariaLabel: t("web.dashboard.renderActivityPage.bf4397bb1"), axisLabels: true, yAxis: true });
     weekdayHost.appendChild(h("div", { class: "chart-head" }, [
       h("span", { class: "chart-title", text: t("web.dashboard.renderActivityPage.29a3e0349") }),
       h("span", { class: "chart-note", text: t("web.dashboard.renderActivityPage.6c42518a4", {p1: windowText()}) }),
