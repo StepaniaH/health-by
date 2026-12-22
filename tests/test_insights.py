@@ -147,6 +147,103 @@ def test_timing_decimals_and_band():
     assert band[4]["lo"] < band[4]["mean"] < band[4]["hi"]
 
 
+def _reference_band(
+    series: list[dict], metric: str, *, include_dates: set[str] | None = None
+) -> list[dict]:
+    from statistics import mean, pstdev
+    from health_by import metrics
+    from health_by.insights.common import BAND_MIN_SAMPLES, BAND_WINDOW_DAYS
+
+    out: list[dict] = []
+    for index, row in enumerate(series):
+        window = [
+            v
+            for v in metrics.dense_window(series[: index + 1], metric, BAND_WINDOW_DAYS)
+            if v is not None
+        ]
+        entry = {
+            "date": row.get("date"),
+            "value": row.get(metric),
+            "mean": None,
+            "lo": None,
+            "hi": None,
+        }
+        if row.get(metric) is not None and len(window) >= BAND_MIN_SAMPLES:
+            center = mean(window)
+            spread = pstdev(window)
+            entry["mean"] = round(center, 2)
+            entry["lo"] = round(max(0.0, center - spread), 2)
+            entry["hi"] = round(center + spread, 2)
+        if include_dates is None or entry.get("date") in include_dates:
+            out.append(entry)
+    return out
+
+
+def test_band_matches_reference_dense_window_across_edge_cases():
+    from health_by.insights.series import _band
+
+    edge_series = [
+        # Sparse calendar gaps and None values
+        {"date": "2026-06-01", "hrv_ms": 50.0},
+        {"date": "2026-06-02", "hrv_ms": None},
+        {"date": "2026-06-04", "hrv_ms": 54.0},
+        {"date": "2026-06-06", "hrv_ms": 58.0},
+        # Duplicate date overwriting an earlier non-null value with None, then a new value
+        {"date": "2026-06-04", "hrv_ms": None},
+        {"date": "2026-06-07", "hrv_ms": 60.0},
+        {"date": "2026-06-07", "hrv_ms": 48.0},
+        # Unsorted earlier date (must not have leaked into earlier rows)
+        {"date": "2026-06-03", "hrv_ms": 52.0},
+        # Missing and invalid dates
+        {"date": None, "hrv_ms": 55.0},
+        {"date": "", "hrv_ms": 55.0},
+        {"date": "not-a-date", "hrv_ms": 55.0},
+        # Values near zero to verify floor clamp max(0.0, center - spread)
+        {"date": "2026-06-20", "hrv_ms": 0.5},
+        {"date": "2026-06-21", "hrv_ms": 10.0},
+        {"date": "2026-06-22", "hrv_ms": 0.2},
+    ]
+
+    assert _band(edge_series, "hrv_ms") == _reference_band(edge_series, "hrv_ms")
+
+    subset = {"2026-06-06", "2026-06-07", "2026-06-03", "not-a-date", "2026-06-22"}
+    assert _band(edge_series, "hrv_ms", include_dates=subset) == _reference_band(
+        edge_series, "hrv_ms", include_dates=subset
+    )
+    assert _band(edge_series, "hrv_ms", include_dates=set()) == []
+
+
+def test_band_is_linear_and_does_not_call_dense_window(monkeypatch):
+    from datetime import timedelta
+    from health_by import metrics
+    from health_by.insights import common as insights_common
+    from health_by.insights.series import _band
+
+    def _forbid(*_args, **_kwargs):
+        raise AssertionError("_band must not call dense_window")
+
+    monkeypatch.setattr(metrics, "dense_window", _forbid)
+    monkeypatch.setattr(insights_common, "_dense_window", _forbid)
+
+    class _CountingRow(dict):
+        reads = 0
+
+        def get(self, key, default=None):
+            _CountingRow.reads += 1
+            return super().get(key, default)
+
+    start = date_type(2026, 1, 1)
+    n_rows = 125
+    series = [
+        _CountingRow(date=(start + timedelta(days=i)).isoformat(), hrv_ms=50.0 + (i % 7))
+        for i in range(n_rows)
+    ]
+    result = _band(series, "hrv_ms")
+    assert len(result) == n_rows
+    # Each row is read only for 'date' and the target metric (2 reads/row), never O(H^2)
+    assert _CountingRow.reads == 2 * n_rows
+
+
 def test_achievements_use_goals():
     days = [make_day(_date(i), steps=8000, sleep_minutes=480) for i in range(3)]
     payload = build_insights(days, {"steps": 10000, "sleep_minutes": 480})
@@ -458,6 +555,15 @@ def test_build_insights_history_days_preserves_window_while_buffering_bands():
     assert len(result["series"]) == 14
     # bands 借助 history_days 预热滚动带，外带统计仍对齐显示窗口 14 天
     assert result["bands_outside"]["hrv_ms"]["points"] == 14
+
+    from health_by.insights.series import _series
+
+    full_series = _series(days, {})
+    window_date_set = {day["date"] for day in days[-14:]}
+    for metric_key in ("resting_hr", "hrv_ms", "sleep_minutes", "steps", "active_minutes"):
+        assert result["bands"][metric_key] == _reference_band(
+            full_series, metric_key, include_dates=window_date_set
+        )
 
 
 def test_sync_endpoint_rejects_oversized_range_without_expanding_dates(tmp_cfg):

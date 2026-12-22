@@ -77,12 +77,11 @@ def build_insights(
         series, include_hidden=include_hidden
     )
     band_series = full_series if history_days is not None else series
-    bands = {}
-    for metric_key in ("resting_hr", "hrv_ms", "sleep_minutes", "steps", "active_minutes"):
-        computed_band = _band(band_series, metric_key)
-        if history_days is not None:
-            computed_band = [entry for entry in computed_band if entry.get("date") in window_date_set]
-        bands[metric_key] = computed_band
+    band_include_dates = window_date_set if history_days is not None else None
+    bands = {
+        metric_key: _band(band_series, metric_key, include_dates=band_include_dates)
+        for metric_key in ("resting_hr", "hrv_ms", "sleep_minutes", "steps", "active_minutes")
+    }
     return {
         "from": dates[0] if dates else None,
         "to": end_date or (dates[-1] if dates else None),
