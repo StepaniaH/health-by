@@ -700,7 +700,22 @@ export const messages = {
     "web.settings.updateAIDisclosure.316bc4861": "所填模型服务",
     "web.settings.updateAIDisclosure.ca288d4e3": "将向 {provider} / {p2} 发送聚合指标与统计摘要。",
     "web.settings.updateAIDisclosure.d07487a28": "所填模型",
-    "web.settings.updateSleepHours.1e2023b22": "{p1} 小时 {p2} 分钟"
+    "web.settings.updateSleepHours.1e2023b22": "{p1} 小时 {p2} 分钟",
+    "web.settings.unsaved": "有未保存修改",
+    "web.settings.sleep_goal": "睡眠目标",
+    "web.settings.sleep_hours_label": "小时",
+    "web.settings.sleep_minutes_label": "分钟",
+    "web.settings.sleep_hours_unit": "小时",
+    "web.settings.sleep_minutes_unit": "分钟",
+    "web.settings.validation.steps_min": "步数目标至少为 1 步。",
+    "web.settings.validation.sleep_units": "小时范围为 0–24，分钟范围为 0–59。",
+    "web.settings.validation.sleep_range": "睡眠目标必须在 1 小时（60 分钟）到 24 小时之间。",
+    "web.settings.confirm.disconnect_prompt": "删除凭据？",
+    "web.settings.confirm.disconnect_aria": "确认断开并删除凭据",
+    "web.settings.confirm.clear_ai_key_prompt": "删除 AI 密钥？",
+    "web.settings.confirm.clear_ai_key_aria": "确认删除已存 AI 密钥",
+    "web.settings.confirm.yes": "确认",
+    "web.settings.confirm.cancel": "取消"
   },
   "en": {
     "achievement.goal": "{date}: {percent}% (goal {goal})",
@@ -1402,7 +1417,22 @@ export const messages = {
     "web.settings.updateAIDisclosure.316bc4861": "configured model service",
     "web.settings.updateAIDisclosure.ca288d4e3": "Sends aggregated metrics and summaries to {provider} / {p2}.",
     "web.settings.updateAIDisclosure.d07487a28": "configured model",
-    "web.settings.updateSleepHours.1e2023b22": "{p1} h {p2} min"
+    "web.settings.updateSleepHours.1e2023b22": "{p1} h {p2} min",
+    "web.settings.unsaved": "Unsaved changes",
+    "web.settings.sleep_goal": "Sleep goal",
+    "web.settings.sleep_hours_label": "Hours",
+    "web.settings.sleep_minutes_label": "Minutes",
+    "web.settings.sleep_hours_unit": "h",
+    "web.settings.sleep_minutes_unit": "min",
+    "web.settings.validation.steps_min": "Step goal must be at least 1 step.",
+    "web.settings.validation.sleep_units": "Hours must be 0–24 and minutes must be 0–59.",
+    "web.settings.validation.sleep_range": "Sleep goal must be between 1 hour (60 minutes) and 24 hours.",
+    "web.settings.confirm.disconnect_prompt": "Delete credentials?",
+    "web.settings.confirm.disconnect_aria": "Confirm credential deletion",
+    "web.settings.confirm.clear_ai_key_prompt": "Delete AI key?",
+    "web.settings.confirm.clear_ai_key_aria": "Confirm AI key deletion",
+    "web.settings.confirm.yes": "Confirm",
+    "web.settings.confirm.cancel": "Cancel"
   }
 };
 export const pluralParameters = {

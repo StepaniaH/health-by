@@ -42,31 +42,43 @@
       <div class="settings-head">
         <span class="block-index">01</span>
         <h2><span data-i18n="web.settings.text.c7777dda2">连接 Google Health</span></h2>
-        <div class="status-inline" id="gh-status"></div>
+        <div class="settings-head-end">
+          <span id="gh-dirty" class="dirty-badge" role="status" aria-live="polite" hidden><span data-i18n="web.settings.unsaved">有未保存修改</span></span>
+          <div class="status-inline" id="gh-status"></div>
+        </div>
       </div>
       <div class="settings-body">
-        <div class="form-grid settings-fields">
-          <label>
-            OAuth Client ID
-            <input type="text" id="gh-client-id" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off">
-          </label>
-          <label>
-            OAuth Client Secret
-            <input type="password" id="gh-client-secret" placeholder="加密存储" autocomplete="new-password" data-i18n-placeholder="web.settings.placeholder.4430a3caf">
-          </label>
-          <label>
-            <span data-i18n="web.settings.text.480ed7ca5">回调地址</span>
-            <span class="input-action-row">
-              <input type="text" id="gh-redirect-uri" autocomplete="off">
-              <button type="button" id="copy-redirect-uri" class="btn btn-sm"><span data-i18n="web.settings.text.copy_uri">复制</span></button>
-            </span>
-          </label>
-        </div>
-        <div class="settings-actions">
-          <button id="save-credentials" class="btn btn-primary"><span data-i18n="web.settings.text.47c61ce5c">保存凭据</span></button>
-          <button id="connect-gh" class="btn"><span data-i18n="web.settings.text.912f4fb33">连接 Google</span></button>
-          <button id="disconnect-gh" class="link-btn link-danger"><span data-i18n="web.settings.text.5de9b6543">断开并删除凭据</span></button>
-        </div>
+        <form id="gh-form" class="settings-form" novalidate>
+          <div class="form-grid settings-fields">
+            <label>
+              OAuth Client ID
+              <input type="text" id="gh-client-id" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off" required>
+            </label>
+            <label>
+              OAuth Client Secret
+              <input type="password" id="gh-client-secret" placeholder="加密存储" autocomplete="new-password" data-i18n-placeholder="web.settings.placeholder.4430a3caf">
+            </label>
+            <label>
+              <span data-i18n="web.settings.text.480ed7ca5">回调地址</span>
+              <span class="input-action-row">
+                <input type="url" id="gh-redirect-uri" autocomplete="off" required>
+                <button type="button" id="copy-redirect-uri" class="btn btn-sm"><span data-i18n="web.settings.text.copy_uri">复制</span></button>
+              </span>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button type="submit" id="save-credentials" class="btn btn-primary"><span data-i18n="web.settings.text.47c61ce5c">保存凭据</span></button>
+            <button type="button" id="connect-gh" class="btn" disabled><span data-i18n="web.settings.text.912f4fb33">连接 Google</span></button>
+            <div class="settings-action-danger">
+              <button type="button" id="disconnect-gh" class="link-btn link-danger" disabled><span data-i18n="web.settings.text.5de9b6543">断开并删除凭据</span></button>
+              <div id="gh-disconnect-confirm" class="inline-confirm" role="group" aria-label="确认断开并删除凭据" data-i18n-aria-label="web.settings.confirm.disconnect_aria" aria-live="polite" hidden>
+                <span class="inline-confirm-text" data-i18n="web.settings.confirm.disconnect_prompt">删除凭据？</span>
+                <button type="button" id="gh-disconnect-confirm-yes" class="btn btn-sm btn-danger-solid"><span data-i18n="web.settings.confirm.yes">确认</span></button>
+                <button type="button" id="gh-disconnect-confirm-cancel" class="btn-ghost-sm"><span data-i18n="web.settings.confirm.cancel">取消</span></button>
+              </div>
+            </div>
+          </div>
+        </form>
         <details class="hint">
           <summary><span data-i18n="web.settings.text.ea24c5df6">拿到数据的完整步骤（约 5 分钟）</span></summary>
           <ol>
@@ -84,16 +96,38 @@
       <div class="settings-head">
         <span class="block-index">02</span>
         <h2><span data-i18n="web.settings.text.970386ee7">个人目标</span></h2>
+        <div class="settings-head-end">
+          <span id="goals-dirty" class="dirty-badge" role="status" aria-live="polite" hidden><span data-i18n="web.settings.unsaved">有未保存修改</span></span>
+        </div>
       </div>
       <div class="settings-body">
-        <div class="form-grid form-grid-2 settings-fields-compact">
-          <label><span data-i18n="web.settings.text.065cbd7d1">步数目标</span> <input type="number" id="goal-steps" min="1" step="500"></label>
-          <label><span data-i18n="web.settings.text.33d67ae27">睡眠目标（分钟）</span>
-            <input type="number" id="goal-sleep" min="60" step="15">
-            <span class="field-hint">= <span id="goal-sleep-hours"><span data-i18n="web.settings.text.08666137d">8 小时 0 分钟</span></span></span>
-          </label>
-        </div>
-        <div class="settings-actions"><button id="save-goals" class="btn btn-primary"><span data-i18n="web.settings.text.6fc46974c">保存目标</span></button></div>
+        <form id="goals-form" class="settings-form" novalidate>
+          <div class="form-grid form-grid-2 settings-fields-goals">
+            <label>
+              <span data-i18n="web.settings.text.065cbd7d1">步数目标</span>
+              <input type="number" id="goal-steps" min="1" step="1" required>
+            </label>
+            <div class="sleep-goal-group">
+              <span class="field-label" data-i18n="web.settings.sleep_goal">睡眠目标</span>
+              <div class="sleep-duration-inputs">
+                <div class="unit-input">
+                  <label class="sr-only" for="goal-sleep-hours" data-i18n="web.settings.sleep_hours_label">小时</label>
+                  <input type="number" id="goal-sleep-hours" min="0" max="24" step="1" required>
+                  <span class="unit-suffix" aria-hidden="true" data-i18n="web.settings.sleep_hours_unit">小时</span>
+                </div>
+                <div class="unit-input">
+                  <label class="sr-only" for="goal-sleep-minutes" data-i18n="web.settings.sleep_minutes_label">分钟</label>
+                  <input type="number" id="goal-sleep-minutes" min="0" max="59" step="1" required>
+                  <span class="unit-suffix" aria-hidden="true" data-i18n="web.settings.sleep_minutes_unit">分钟</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p id="goals-error" class="form-error" role="alert" aria-live="polite" hidden></p>
+          <div class="settings-actions">
+            <button type="submit" id="save-goals" class="btn btn-primary"><span data-i18n="web.settings.text.6fc46974c">保存目标</span></button>
+          </div>
+        </form>
       </div>
     </section>
 
@@ -101,33 +135,45 @@
       <div class="settings-head">
         <span class="block-index">03</span>
         <h2><span data-i18n="web.settings.text.0e18125db">AI 解读</span></h2>
-        <div class="settings-head-control">
-          <label class="toggle"><input type="checkbox" id="ai-enabled"> <span data-i18n="web.settings.text.579903350">启用 AI 解读</span></label>
+        <div class="settings-head-end">
+          <span id="ai-dirty" class="dirty-badge" role="status" aria-live="polite" hidden><span data-i18n="web.settings.unsaved">有未保存修改</span></span>
+          <div class="settings-head-control">
+            <label class="toggle"><input type="checkbox" id="ai-enabled" form="ai-form"> <span data-i18n="web.settings.text.579903350">启用 AI 解读</span></label>
+          </div>
         </div>
       </div>
       <div class="settings-body">
         <p class="muted small"><span data-i18n="web.settings.text.8a6cf768a">支持 OpenAI 兼容接口（本地 Ollama 或第三方 API），仅在手动点击时发送请求。</span></p>
         <p id="ai-disclosure" class="muted small settings-disclosure" aria-live="polite" hidden></p>
-        <div class="form-grid form-grid-2 settings-fields">
-          <label><span data-i18n="web.settings.text.94eab6c58">Base URL（含 /v1）</span>
-            <input type="url" id="ai-base-url" placeholder="http://127.0.0.1:11434/v1" autocomplete="off">
-          </label>
-          <label><span data-i18n="web.settings.text.cb2f1709f">模型名称</span>
-            <input type="text" id="ai-model" placeholder="qwen2.5:3b" autocomplete="off">
-          </label>
-          <label id="ai-model-picker" class="span-2" hidden><span data-i18n="web.settings.text.327bd579c">从已获取的模型中选择</span>
-            <select id="ai-model-list" aria-label="从已获取的模型中选择" hidden data-i18n-aria-label="web.settings.aria-label.327bd579c"></select>
-          </label>
-          <label class="span-2"><span data-i18n="web.settings.text.26315cada">API Key</span>
-            <input type="password" id="ai-key" autocomplete="new-password" placeholder="已保存，留空保留" data-i18n-placeholder="web.settings.placeholder.aeeac219b">
-          </label>
-        </div>
-        <div class="settings-actions">
-          <button id="ai-save" class="btn btn-primary"><span data-i18n="web.settings.text.59dbbf0b4">保存 AI 设置</span></button>
-          <button id="ai-models" class="btn"><span data-i18n="web.settings.text.83fcfb4c1">获取模型</span></button>
-          <button id="ai-test" class="btn"><span data-i18n="web.settings.text.0a98a48ea">测试连接</span></button>
-          <button id="ai-clear-key" class="link-btn link-danger"><span data-i18n="web.settings.text.71711dbbd">删除已存 AI 密钥</span></button>
-        </div>
+        <form id="ai-form" class="settings-form" novalidate>
+          <div class="form-grid form-grid-2 settings-fields">
+            <label><span data-i18n="web.settings.text.94eab6c58">Base URL（含 /v1）</span>
+              <input type="url" id="ai-base-url" placeholder="http://127.0.0.1:11434/v1" autocomplete="off">
+            </label>
+            <label><span data-i18n="web.settings.text.cb2f1709f">模型名称</span>
+              <input type="text" id="ai-model" placeholder="qwen2.5:3b" autocomplete="off">
+            </label>
+            <label id="ai-model-picker" class="span-2" hidden><span data-i18n="web.settings.text.327bd579c">从已获取的模型中选择</span>
+              <select id="ai-model-list" aria-label="从已获取的模型中选择" hidden data-i18n-aria-label="web.settings.aria-label.327bd579c"></select>
+            </label>
+            <label class="span-2"><span data-i18n="web.settings.text.26315cada">API Key</span>
+              <input type="password" id="ai-key" autocomplete="new-password" placeholder="已保存，留空保留" data-i18n-placeholder="web.settings.placeholder.aeeac219b">
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button type="submit" id="ai-save" class="btn btn-primary"><span data-i18n="web.settings.text.59dbbf0b4">保存 AI 设置</span></button>
+            <button type="button" id="ai-models" class="btn"><span data-i18n="web.settings.text.83fcfb4c1">获取模型</span></button>
+            <button type="button" id="ai-test" class="btn"><span data-i18n="web.settings.text.0a98a48ea">测试连接</span></button>
+            <div class="settings-action-danger">
+              <button type="button" id="ai-clear-key" class="link-btn link-danger" disabled><span data-i18n="web.settings.text.71711dbbd">删除已存 AI 密钥</span></button>
+              <div id="ai-clear-confirm" class="inline-confirm" role="group" aria-label="确认删除已存 AI 密钥" data-i18n-aria-label="web.settings.confirm.clear_ai_key_aria" aria-live="polite" hidden>
+                <span class="inline-confirm-text" data-i18n="web.settings.confirm.clear_ai_key_prompt">删除 AI 密钥？</span>
+                <button type="button" id="ai-clear-confirm-yes" class="btn btn-sm btn-danger-solid"><span data-i18n="web.settings.confirm.yes">确认</span></button>
+                <button type="button" id="ai-clear-confirm-cancel" class="btn-ghost-sm"><span data-i18n="web.settings.confirm.cancel">取消</span></button>
+              </div>
+            </div>
+          </div>
+        </form>
         <div class="settings-notes">
           <p class="muted small" id="ai-settings-note" aria-live="polite"></p>
           <p class="muted small" id="ai-models-note" role="status"><span data-i18n="web.settings.text.0b2051ff8">保存后可拉取模型列表，也可直接手填。</span></p>
@@ -140,23 +186,28 @@
       <div class="settings-head">
         <span class="block-index">04</span>
         <h2><span data-i18n="web.settings.text.dcfe516d1">同步</span></h2>
+        <div class="settings-head-end">
+          <span id="sync-dirty" class="dirty-badge" role="status" aria-live="polite" hidden><span data-i18n="web.settings.unsaved">有未保存修改</span></span>
+        </div>
       </div>
       <div class="settings-body">
-        <div class="form-grid settings-fields-compact">
-          <label><span data-i18n="web.settings.text.f5db2c364">自动同步间隔</span>
-            <select id="sync-interval" aria-label="自动同步间隔" data-i18n-aria-label="web.settings.text.f5db2c364">
-              <option value="0" data-i18n="web.settings.text.05a3236e4">关闭</option>
-              <option value="60" data-i18n="web.settings.text.adf263eca">每小时</option>
-              <option value="360" data-i18n="web.settings.text.ed59c7c06">每 6 小时</option>
-              <option value="720" data-i18n="web.settings.text.06921f0aa">每 12 小时</option>
-              <option value="1440" data-i18n="web.settings.text.eea1694c2">每天</option>
-            </select>
-          </label>
-        </div>
-        <div class="settings-actions">
-          <button id="save-sync" class="btn btn-primary"><span data-i18n="web.settings.text.91a92469f">保存同步设置</span></button>
-          <button id="sync-now" class="btn"><span data-i18n="web.settings.text.f7a6d065e">立即同步</span></button>
-        </div>
+        <form id="sync-form" class="settings-form" novalidate>
+          <div class="form-grid settings-fields-compact">
+            <label><span data-i18n="web.settings.text.f5db2c364">自动同步间隔</span>
+              <select id="sync-interval" aria-label="自动同步间隔" data-i18n-aria-label="web.settings.text.f5db2c364">
+                <option value="0" data-i18n="web.settings.text.05a3236e4">关闭</option>
+                <option value="60" data-i18n="web.settings.text.adf263eca">每小时</option>
+                <option value="360" data-i18n="web.settings.text.ed59c7c06">每 6 小时</option>
+                <option value="720" data-i18n="web.settings.text.06921f0aa">每 12 小时</option>
+                <option value="1440" data-i18n="web.settings.text.eea1694c2">每天</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button type="submit" id="save-sync" class="btn btn-primary"><span data-i18n="web.settings.text.91a92469f">保存同步设置</span></button>
+            <button type="button" id="sync-now" class="btn"><span data-i18n="web.settings.text.f7a6d065e">立即同步</span></button>
+          </div>
+        </form>
         <p id="sync-note" class="muted small settings-note" aria-live="polite"></p>
         <div id="sync-runs"></div>
       </div>
@@ -174,7 +225,7 @@
         <div class="danger-panel">
           <div class="danger-zone">
             <input type="text" id="clear-confirm" placeholder="输入 DELETE ALL DATA 以确认" data-i18n-placeholder="web.settings.placeholder.127466aca" data-i18n-aria-label="web.settings.placeholder.127466aca" aria-label="输入 DELETE ALL DATA 以确认">
-            <button id="clear-data" class="btn btn-danger"><span data-i18n="web.settings.text.a8aeb5cce">清空全部健康数据</span></button>
+            <button type="button" id="clear-data" class="btn btn-danger" disabled><span data-i18n="web.settings.text.a8aeb5cce">清空全部健康数据</span></button>
           </div>
           <p class="muted small"><span data-i18n="web.settings.text.efa2d1f5c">清空本地健康档案、AI 解读及相关日志，保留连接凭据和设置。</span></p>
         </div>

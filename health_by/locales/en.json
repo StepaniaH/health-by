@@ -1057,5 +1057,20 @@
   "web.settings.updateAIDisclosure.316bc4861": "configured model service",
   "web.settings.updateAIDisclosure.ca288d4e3": "Sends aggregated metrics and summaries to {provider} / {p2}.",
   "web.settings.updateAIDisclosure.d07487a28": "configured model",
-  "web.settings.updateSleepHours.1e2023b22": "{p1} h {p2} min"
+  "web.settings.updateSleepHours.1e2023b22": "{p1} h {p2} min",
+  "web.settings.unsaved": "Unsaved changes",
+  "web.settings.sleep_goal": "Sleep goal",
+  "web.settings.sleep_hours_label": "Hours",
+  "web.settings.sleep_minutes_label": "Minutes",
+  "web.settings.sleep_hours_unit": "h",
+  "web.settings.sleep_minutes_unit": "min",
+  "web.settings.validation.steps_min": "Step goal must be at least 1 step.",
+  "web.settings.validation.sleep_units": "Hours must be 0–24 and minutes must be 0–59.",
+  "web.settings.validation.sleep_range": "Sleep goal must be between 1 hour (60 minutes) and 24 hours.",
+  "web.settings.confirm.disconnect_prompt": "Delete credentials?",
+  "web.settings.confirm.disconnect_aria": "Confirm credential deletion",
+  "web.settings.confirm.clear_ai_key_prompt": "Delete AI key?",
+  "web.settings.confirm.clear_ai_key_aria": "Confirm AI key deletion",
+  "web.settings.confirm.yes": "Confirm",
+  "web.settings.confirm.cancel": "Cancel"
 }
