@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 from pathlib import Path
 
 SCHEMA_VERSION = 9
@@ -173,18 +174,42 @@ MIGRATIONS: list[tuple[int, str]] = [
 ]
 
 
+def _tighten_permissions(path: Path) -> None:
+    try:
+        if path.stat().st_mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _tighten_db_permissions(db_path: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        _tighten_permissions(Path(f"{db_path}{suffix}"))
+
+
 def connect(db_path: str | Path) -> sqlite3.Connection:
     path_str = str(db_path)
-    is_new = path_str != ":memory:" and not Path(db_path).exists()
+    is_file_path = bool(path_str) and path_str != ":memory:" and not path_str.startswith("file:")
+    is_new = False
+    target = Path(db_path) if is_file_path else None
+    if target is not None:
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
+                is_new = True
+        _tighten_db_permissions(target)
     conn = sqlite3.connect(path_str, check_same_thread=False)
-    if is_new:
-        try:
-            os.chmod(db_path, 0o600)
-        except OSError:
-            pass
-        logging.getLogger(__name__).warning(t('server.db.connect.913328f65'), Path(db_path).resolve())
+    if is_new and target is not None:
+        logging.getLogger(__name__).warning(t('server.db.connect.913328f65'), target.resolve())
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    if target is not None:
+        _tighten_db_permissions(target)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
@@ -271,13 +296,41 @@ def backup_database(conn: sqlite3.Connection, dest: Path) -> Path:
     """使用 sqlite3 online backup API 创建一致备份，并将权限设为 0600。"""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest_conn = sqlite3.connect(str(dest))
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=str(dest.parent),
+    )
+    tmp_path: Path | None = Path(tmp_name)
     try:
-        conn.backup(dest_conn)
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            _tighten_permissions(tmp_path)
+        finally:
+            os.close(fd)
+
+        dest_conn = sqlite3.connect(str(tmp_path))
+        try:
+            conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+
+        _tighten_permissions(tmp_path)
+        try:
+            with tmp_path.open("rb") as fh:
+                os.fsync(fh.fileno())
+        except OSError:
+            pass
+
+        os.replace(tmp_path, dest)
+        tmp_path = None
+        _tighten_permissions(dest)
     finally:
-        dest_conn.close()
-    try:
-        os.chmod(dest, 0o600)
-    except OSError:
-        pass
+        if tmp_path is not None:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    Path(f"{tmp_path}{suffix}").unlink(missing_ok=True)
+                except OSError:
+                    pass
     return dest
