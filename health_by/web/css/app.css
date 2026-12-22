@@ -18,6 +18,8 @@
   --warn: #9a5a20;
   --danger: #a83a30;
   --accent: #24506b;
+  --focus-ring: #24506b;
+  --focus-ring-offset: #fdfcf9;
   --m-steps: #2f6f63;
   --m-sleep: #5b5f96;
   --m-sleep-deep: #34375f;
@@ -51,6 +53,8 @@
   --warn: #d8964e;
   --danger: #e06c60;
   --accent: #68a4c9;
+  --focus-ring: #68a4c9;
+  --focus-ring-offset: #141517;
   --m-steps: #56a898;
   --m-sleep: #888dd0;
   --m-sleep-deep: #6b70ba;
@@ -81,6 +85,8 @@
     --warn: #d8964e;
     --danger: #e06c60;
     --accent: #68a4c9;
+    --focus-ring: #68a4c9;
+    --focus-ring-offset: #141517;
     --m-steps: #56a898;
     --m-sleep: #888dd0;
     --m-sleep-deep: #6b70ba;
@@ -125,7 +131,11 @@ ul { margin: 0; padding: 0; list-style: none; }
 .faint { color: var(--ink-3); }
 .nowrap { white-space: nowrap; }
 ::selection { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--focus-ring-offset);
+}
 
 /* ---------- 按钮 ---------- */
 .btn {
@@ -485,8 +495,6 @@ table.data.weekly td:nth-child(3) { width: 132px; }
 }
 .batch-dialog input[type="date"]:focus {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-  outline: none;
 }
 .batch-dialog .muted { font-size: 12px; color: var(--ink-3); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
@@ -579,11 +587,13 @@ table.data.weekly td:nth-child(3) { width: 132px; }
 select option { background: var(--paper-raised); color: var(--ink); }
 .form-grid input:not([type="checkbox"]):focus, .form-grid select:focus, .danger-zone input:focus {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-  outline: none;
 }
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
-.pick:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.pick:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  border-radius: 4px;
+}
 /* 标签里的换算说明单独一行：塞进 label 文本会被窄屏断在括号中间 */
 .field-hint { font-size: 12px; color: var(--ink-3); }
 .radio-row { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
@@ -608,9 +618,6 @@ select option { background: var(--paper-raised); color: var(--ink); }
 }
 .toggle input[type="checkbox"]:checked { background: var(--ink); }
 .toggle input[type="checkbox"]:checked::after { transform: translateX(14px); }
-.toggle input[type="checkbox"]:focus-visible {
-  outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
 @media (forced-colors: active) {
   .toggle input[type="checkbox"] {
     appearance: auto; -webkit-appearance: auto;
@@ -796,8 +803,7 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
 .ui-select--field .ui-select-trigger:hover { border-color: var(--ink-3); }
 .ui-select-trigger[aria-expanded="true"],
 .ui-select-trigger:focus-visible {
-  border-color: var(--ink); color: var(--ink); outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--ink); color: var(--ink);
 }
 .ui-select-label { overflow: hidden; text-overflow: ellipsis; }
 .ui-select-chevron { width: 12px; height: 12px; color: var(--ink-3); flex: none; transition: transform .15s ease, color .15s ease; }
@@ -817,7 +823,7 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
   cursor: pointer; white-space: nowrap; transition: background-color .12s ease;
 }
 .ui-select-option:hover,
-.ui-select-option:focus-visible { background: var(--panel); outline: none; }
+.ui-select-option:focus-visible { background: var(--panel); }
 .ui-select-option.is-selected { font-weight: 600; background: color-mix(in srgb, var(--panel) 80%, transparent); }
 .ui-select-check { width: 13px; height: 13px; color: var(--ink); flex: none; }
 
@@ -836,7 +842,7 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
   transition: background-color .12s ease, border-color .12s ease, color .12s ease;
 }
 .ui-cal-nav:hover, .ui-cal-nav:focus-visible {
-  background: var(--panel); border-color: var(--rule-soft); color: var(--ink); outline: none;
+  background: var(--panel); border-color: var(--rule-soft); color: var(--ink);
 }
 .ui-cal-weekdays, .ui-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
 .ui-cal-weekdays { margin-bottom: 4px; }
@@ -848,8 +854,10 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
   font: 400 12.5px/1 var(--font-mono); font-variant-numeric: tabular-nums;
   cursor: pointer; transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
-.ui-cal-day:hover, .ui-cal-day:focus-visible { background: var(--panel); outline: none; }
+.ui-cal-day:hover, .ui-cal-day:focus-visible { background: var(--panel); }
+.ui-cal-day:focus-visible { z-index: 1; }
 .ui-cal-day.is-outside { color: var(--ink-3); opacity: .55; }
+.ui-cal-day.is-outside:focus-visible { opacity: 1; }
 .ui-cal-day.is-today:not(.is-selected) { border-color: var(--rule); font-weight: 600; }
 .ui-cal-day.is-selected { background: var(--ink); color: var(--paper); font-weight: 600; opacity: 1; }
 .ui-cal-day.has-data::after {
@@ -912,12 +920,11 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
 }
 .date-range-group:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .date-range-group input[data-date-input] {
-  border: 0; background: transparent; height: 32px; width: 92px; padding: 0 2px;
+  border: 0; border-radius: 4px; background: transparent; height: 32px; width: 92px; padding: 0 2px;
   font: 500 12.5px/1 var(--font-mono); font-variant-numeric: tabular-nums;
-  color: var(--ink); outline: none; min-width: 0;
+  color: var(--ink); min-width: 0;
 }
 .batch-dialog .date-input-wrap {
   width: 100%; height: 36px; padding: 0 8px 0 11px;
@@ -926,12 +933,30 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
 }
 .batch-dialog .date-input-wrap:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .batch-dialog input[data-date-input] {
-  flex: 1 1 auto; min-width: 0; border: 0; background: transparent; height: 34px; padding: 0;
+  flex: 1 1 auto; min-width: 0; border: 0; border-radius: 4px; background: transparent; height: 34px; padding: 0;
   font: 400 13.5px/1.2 var(--font-mono); font-variant-numeric: tabular-nums;
-  color: var(--ink); outline: none;
+  color: var(--ink);
+}
+
+/* Shared high-contrast two-color focus ring for custom interactive controls (WCAG C40, G195, C45) */
+.ui-select-trigger:focus-visible,
+.ui-select-option:focus-visible,
+.ui-cal-day:focus-visible,
+.ui-cal-nav:focus-visible,
+.toggle input[type="checkbox"]:focus-visible,
+.date-range-group input[data-date-input]:focus-visible,
+.batch-dialog input[data-date-input]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--focus-ring-offset);
+}
+
+/* Inset focus ring inside overflow-clipped containers so edges are never cropped */
+.ui-select-option:focus-visible {
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
 }
 .date-range-sep { color: var(--ink-3); font-size: 12px; user-select: none; }
 #ai-window-apply { height: 34px; }
