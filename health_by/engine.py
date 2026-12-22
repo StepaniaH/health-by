@@ -238,12 +238,18 @@ class Engine:
         conn=None,
         *,
         expected_clear_gen: tuple[int, int] | None = None,
+        batch_context=None,
     ) -> tuple[DaySnapshot, bool, dict]:
         # 同一天同一时刻只允许一个线程在跑（前台手动同步 vs 后台 worker）。
         lock = self._acquire_date_lock(date)
         try:
             with lock:
-                return self._sync_day_locked(date, conn, expected_clear_gen=expected_clear_gen)
+                return self._sync_day_locked(
+                    date,
+                    conn,
+                    expected_clear_gen=expected_clear_gen,
+                    batch_context=batch_context,
+                )
         finally:
             self._release_date_lock(date)
 
@@ -288,6 +294,7 @@ class Engine:
         conn=None,
         *,
         expected_clear_gen: tuple[int, int] | None = None,
+        batch_context=None,
     ) -> tuple[DaySnapshot, bool, dict]:
         target = conn or self.conn
         with self._clear_lock:
@@ -313,12 +320,14 @@ class Engine:
         if provider.auth_kind == "oauth":
             with self._refresh_lock:  # 并发时只让一个线程触发刷新
                 credentials = self._fresh_credentials(name, provider, target)
-        raw = provider.fetch_raw(
-            date,
-            credentials=credentials,
-            http=self.http(),
-            on_progress=self._fetch_progress,
-        )
+        fetch_kwargs = {
+            "credentials": credentials,
+            "http": self.http(),
+            "on_progress": self._fetch_progress,
+        }
+        if batch_context is not None and getattr(batch_context, "provider_name", None) == name:
+            fetch_kwargs["batch_context"] = batch_context
+        raw = provider.fetch_raw(date, **fetch_kwargs)
         snapshot = provider.translate(raw)
         metrics = metric_values(snapshot)
         total = int(raw.stats.get("total") or 0)
@@ -413,11 +422,21 @@ class Engine:
         target = conn or self.conn
         with self._clear_lock:
             batch_gen = self._current_clear_gen(target) if expected_clear_gen is None else expected_clear_gen
+        unique_dates = list(dict.fromkeys(d for d in dates if d))
+        batch_context = None
+        if len(unique_dates) > 1:
+            provider = get_provider(self.provider_name(target))
+            batch_context = provider.create_batch_context(unique_dates)
         results: list[dict] = []
         for index, date in enumerate(dates):
             self._progress(phase="syncing", day=date, days_completed=index, days_total=len(dates))
             try:
-                snapshot, stored, info = self._sync_day(date, conn=conn, expected_clear_gen=batch_gen)
+                snapshot, stored, info = self._sync_day(
+                    date,
+                    conn=conn,
+                    expected_clear_gen=batch_gen,
+                    batch_context=batch_context,
+                )
                 results.append(
                     {
                         "date": date,
@@ -475,6 +494,12 @@ class Engine:
 
     def _run_batch(self, batch: list[tuple[str, tuple[int, int]]]) -> None:
         batch_max_gen = max((gen for _, gen in batch), default=(0, 0))
+        unique_dates = list(dict.fromkeys(date for date, _ in batch if date))
+        batch_context = None
+        if len(unique_dates) > 1:
+            with closing(db.connect(self.cfg.db_path)) as init_conn:
+                provider = get_provider(self.provider_name(init_conn))
+            batch_context = provider.create_batch_context(unique_dates)
         self._progress(
             running=True,
             phase="syncing",
@@ -501,7 +526,12 @@ class Engine:
                         active_snapshot = sorted(self._active)
                     self._progress(active=active_snapshot, day=date)
                     try:
-                        snapshot, stored, info = self._sync_day(date, conn, expected_clear_gen=enqueue_gen)
+                        snapshot, stored, info = self._sync_day(
+                            date,
+                            conn,
+                            expected_clear_gen=enqueue_gen,
+                            batch_context=batch_context,
+                        )
                         with result_lock:
                             results.append(
                                 {
