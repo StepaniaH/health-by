@@ -1,4 +1,4 @@
-import { t, formatMonthTitle, weekdayLabels } from "./i18n.js";
+import { t, formatCalendarDate, formatMonthTitle, weekdayLabels } from "./i18n.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -408,14 +408,17 @@ function openCalendarPopover(trigger, targetInput, { getAvailableDates = null, g
       btn.dataset.date = iso;
       btn.textContent = String(cd);
       if (cm !== viewMonth) btn.classList.add("is-outside");
-      if (iso === todayIso) btn.classList.add("is-today");
-      if (iso === selectedIso) {
-        btn.classList.add("is-selected");
-        btn.setAttribute("aria-selected", "true");
+      if (iso === todayIso) {
+        btn.classList.add("is-today");
+        btn.setAttribute("aria-current", "date");
       }
-      if (available && typeof available.has === "function" && available.has(iso)) {
-        btn.classList.add("has-data");
-      }
+      const isSelected = iso === selectedIso;
+      if (isSelected) btn.classList.add("is-selected");
+      btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      const hasData = Boolean(available && typeof available.has === "function" && available.has(iso));
+      if (hasData) btn.classList.add("has-data");
+      const dateLabel = formatCalendarDate(cy, cm, cd);
+      btn.setAttribute("aria-label", hasData ? t("ui.calendar.day_has_data", { date: dateLabel }) : dateLabel);
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         pickIso(iso);

@@ -432,6 +432,7 @@
   "theme.dark": "Dark",
   "theme.label": "Theme",
   "theme.light": "Light",
+  "ui.calendar.day_has_data": "{date}, has recorded data",
   "ui.calendar.has_data": "Archived",
   "ui.calendar.next_month": "Next month",
   "ui.calendar.pick": "Open calendar",

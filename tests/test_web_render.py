@@ -495,3 +495,109 @@ const getState = () => vm.runInContext('state', sandbox);
 """
     result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_calendar_day_buttons_use_valid_aria_and_localized_full_date_labels():
+    script = r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+for (const lang of ['en', 'zh']) {
+  const make = (tag = 'div') => {
+    const attrs = {};
+    const classes = new Set();
+    const listeners = {};
+    let text = '';
+    const el = {
+      tag, attrs, children: [], dataset: {}, style: {}, hidden: false, value: '',
+      classList: {
+        add(c) { classes.add(c); },
+        contains(c) { return classes.has(c); },
+      },
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+      hasAttribute(k) { return Object.hasOwn(attrs, k); },
+      appendChild(c) { this.children.push(c); return c; },
+      replaceChildren(...items) { this.children = [...items]; },
+      remove() {},
+      contains(target) { return target === this || this.children.some(c => c.contains?.(target)); },
+      closest() { return null; },
+      focus() {},
+      getBoundingClientRect() { return { left: 20, right: 120, top: 20, bottom: 50, width: 100, height: 30 }; },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      dispatchEvent(ev) { for (const fn of (listeners[ev.type] || [])) fn(ev); },
+      get textContent() { return text + this.children.map(c => c.textContent).join(''); },
+      set textContent(v) { text = String(v); this.children = []; },
+    };
+    return el;
+  };
+  const body = make('body');
+  const document = {
+    body,
+    activeElement: null,
+    createElement: make,
+    createElementNS(_ns, tag) { return make(tag); },
+    createTextNode(t) { const n = make('#text'); n.textContent = t; return n; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const sandbox = {
+    document, URL, URLSearchParams, Event,
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    location: { search: `?lang=${lang}`, href: `http://127.0.0.1/?lang=${lang}` },
+    navigator: { language: lang },
+  };
+  vm.createContext(sandbox);
+  for (const file of ['i18n-messages.js', 'i18n.js', 'ui-controls.js']) {
+    const code = fs.readFileSync('health_by/web/js/' + file, 'utf8')
+      .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+      .replace(/^export /gm, '');
+    vm.runInContext(code, sandbox);
+  }
+  const trigger = make('button');
+  const input = make('input');
+  input.value = '2026-12-21';
+  const available = new Set(['2026-12-21', '2026-12-05']);
+  sandbox.bindDateButton(trigger, input, {
+    getAvailableDates: () => available,
+    getToday: () => '2026-12-22',
+  });
+  trigger.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+
+  const descendants = (el) => [el, ...el.children.flatMap(descendants)];
+  const days = descendants(body).filter(el => el.classList.contains('ui-cal-day'));
+  assert.equal(days.length, 42);
+
+  for (const btn of days) {
+    assert.equal(btn.hasAttribute('aria-selected'), false, 'native button must not set aria-selected');
+    const label = btn.getAttribute('aria-label');
+    assert(label && label.includes(btn.textContent), `aria-label "${label}" must contain visible day "${btn.textContent}"`);
+    assert(['true', 'false'].includes(btn.getAttribute('aria-pressed')));
+  }
+
+  const selected = days.find(b => b.dataset.date === '2026-12-21');
+  const today = days.find(b => b.dataset.date === '2026-12-22');
+  const dataDay = days.find(b => b.dataset.date === '2026-12-05');
+  const plainDay = days.find(b => b.dataset.date === '2026-12-10');
+
+  assert.equal(selected.getAttribute('aria-pressed'), 'true');
+  assert.equal(selected.getAttribute('aria-current'), null);
+  assert.equal(today.getAttribute('aria-current'), 'date');
+  assert.equal(today.getAttribute('aria-pressed'), 'false');
+  assert.equal(plainDay.getAttribute('aria-current'), null);
+  assert.equal(plainDay.getAttribute('aria-pressed'), 'false');
+
+  if (lang === 'en') {
+    assert.equal(selected.getAttribute('aria-label'), 'December 21, 2026, has recorded data');
+    assert.equal(dataDay.getAttribute('aria-label'), 'December 5, 2026, has recorded data');
+    assert.equal(plainDay.getAttribute('aria-label'), 'December 10, 2026');
+  } else {
+    assert.equal(selected.getAttribute('aria-label'), '2026年12月21日，有记录');
+    assert.equal(dataDay.getAttribute('aria-label'), '2026年12月5日，有记录');
+    assert.equal(plainDay.getAttribute('aria-label'), '2026年12月10日');
+  }
+}
+"""
+    result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+

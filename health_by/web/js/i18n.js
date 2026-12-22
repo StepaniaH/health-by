@@ -50,6 +50,10 @@ export function formatMonthTitle(year, month) {
   const date = new Date(Date.UTC(year, month - 1, 15));
   return new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" }).format(date);
 }
+export function formatCalendarDate(year, month, day) {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(date);
+}
 export function weekdayLabels() {
   const fmt = new Intl.DateTimeFormat(locale, { weekday: "narrow", timeZone: "UTC" });
   return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(Date.UTC(2026, 10, 1 + i))));
