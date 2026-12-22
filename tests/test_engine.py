@@ -1064,3 +1064,272 @@ def test_cross_process_clear_atomic_with_store_day_and_sync_run(tmp_cfg, conn, m
         engine_web.shutdown()
         engine_web.close()
         conn_web.close()
+
+
+# ---------- Google Health 批次共享、并发单飞与输出一致性 ----------
+
+
+def _mock_google_health_transport(counter: dict[str, int], *, sleep_on_meta: float = 0.0):
+    import json
+    import re
+    import httpx
+    from urllib.parse import parse_qs, urlparse
+    from health_by.util import parse_iso
+
+    lock = threading.Lock()
+    ecg_dates = ["2026-07-01", "2026-08-20", "2026-10-05", "2026-10-14"]
+
+    def _civil_obj(iso_d: str) -> dict:
+        y, m, d = (int(p) for p in iso_d.split("-"))
+        return {"year": y, "month": m, "day": d}
+
+    def _dates_between(start_iso: str, end_exclusive_iso: str) -> list[str]:
+        out: list[str] = []
+        cur = start_iso
+        while cur < end_exclusive_iso:
+            out.append(cur)
+            cur = shift_iso(cur, 1)
+        return out
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        with lock:
+            counter["total"] = counter.get("total", 0) + 1
+        if sleep_on_meta and ("/users/me/identity" in url or "/users/me/profile" in url):
+            time.sleep(sleep_on_meta)
+        if "oauth2/v3/userinfo" in url:
+            return httpx.Response(200, json={"name": "Alice", "picture": "https://example.com/a.png"})
+        if "/users/me/profile" in url:
+            return httpx.Response(200, json={"membershipStartDate": _civil_obj("2024-01-01"), "timeZone": "UTC"})
+        if "/users/me/settings" in url:
+            return httpx.Response(200, json={"timeZone": "UTC"})
+        if "/users/me/pairedDevices" in url:
+            return httpx.Response(200, json={"pairedDevices": [{"name": "devices/d1", "deviceType": "Pixel Watch"}]})
+        if "/users/me/identity" in url or "/users/me/irnProfile" in url:
+            return httpx.Response(200, json={"ok": True})
+
+        if "dailyRollUp" in url:
+            body = json.loads(request.content.decode())
+            s = body["range"]["start"]["date"]
+            e = body["range"]["end"]["date"]
+            start_iso = f"{s['year']:04d}-{s['month']:02d}-{s['day']:02d}"
+            end_excl = shift_iso(f"{e['year']:04d}-{e['month']:02d}-{e['day']:02d}", 1)
+            pts = []
+            for d in _dates_between(start_iso, end_excl):
+                day_num = parse_iso(d).toordinal() % 50
+                base = {"startTime": {"date": _civil_obj(d)}}
+                if "/dataTypes/steps/" in url:
+                    pts.append({**base, "steps": {"countSum": 5000 + day_num * 100}})
+                elif "/dataTypes/total-calories/" in url:
+                    pts.append({**base, "totalCalories": {"kcalSum": 1800.0 + day_num}})
+                elif "/dataTypes/weight/" in url:
+                    pts.append({**base, "weight": {"weightGramsAvg": 70000 + day_num * 100}})
+            return httpx.Response(200, json={"rollupDataPoints": pts})
+
+        qs = parse_qs(urlparse(url).query)
+        flt = (qs.get("filter") or [""])[0]
+        if "/dataTypes/electrocardiogram/" in url:
+            m = re.search(r'>=\s*"(\d{4}-\d{2}-\d{2})T', flt)
+            lower = m.group(1) if m else "1970-01-01"
+            pts = [
+                {
+                    "electrocardiogram": {
+                        "interval": {
+                            "startTime": f"{ed}T10:00:00Z",
+                            "startUtcOffset": "0s",
+                            "civilStartTime": {"date": _civil_obj(ed), "time": {"hours": 10, "minutes": 0, "seconds": 0}},
+                        },
+                        "resultClassification": "SINUS_RHYTHM",
+                    }
+                }
+                for ed in ecg_dates
+                if ed >= lower
+            ]
+            return httpx.Response(200, json={"dataPoints": pts})
+
+        m = re.search(r'>=\s*"(\d{4}-\d{2}-\d{2})".*<\s*"(\d{4}-\d{2}-\d{2})"', flt)
+        if not m:
+            return httpx.Response(200, json={"dataPoints": []})
+        dates = _dates_between(m.group(1), m.group(2))
+        pts = []
+        for d in dates:
+            day_num = parse_iso(d).toordinal() % 30
+            if "/dataTypes/daily-resting-heart-rate/" in url:
+                pts.append({"dailyRestingHeartRate": {"date": _civil_obj(d), "beatsPerMinute": 55 + (day_num % 10)}})
+            elif "/dataTypes/daily-heart-rate-variability/" in url:
+                pts.append(
+                    {
+                        "dailyHeartRateVariability": {
+                            "date": _civil_obj(d),
+                            "averageHeartRateVariabilityMilliseconds": 45.0 + day_num,
+                        }
+                    }
+                )
+            elif "/dataTypes/sleep/" in url:
+                prev = shift_iso(d, -1)
+                pts.append(
+                    {
+                        "sleep": {
+                            "interval": {
+                                "startTime": f"{prev}T23:00:00Z",
+                                "endTime": f"{d}T07:00:00Z",
+                                "startUtcOffset": "0s",
+                                "endUtcOffset": "0s",
+                                "civilEndTime": {"date": _civil_obj(d), "time": {"hours": 7, "minutes": 0, "seconds": 0}},
+                            },
+                            "type": "CLASSIC",
+                            "metadata": {"main": True},
+                            "summary": {"minutesAsleep": 420 + day_num, "minutesInBed": 480},
+                        }
+                    }
+                )
+            elif "/dataTypes/exercise/" in url and day_num % 3 == 0:
+                pts.append(
+                    {
+                        "exercise": {
+                            "interval": {"startTime": f"{d}T08:00:00Z", "endTime": f"{d}T08:30:00Z", "startUtcOffset": "0s"},
+                            "exerciseType": "RUNNING",
+                            "metrics": {"activeDuration": "1800s", "calories": 250.0},
+                        }
+                    }
+                )
+            elif "/dataTypes/irregular-rhythm-notification/" in url and day_num % 7 == 0:
+                pts.append({"irregularRhythmNotification": {"interval": {"startTime": f"{d}T12:00:00Z", "startUtcOffset": "0s"}}})
+        return httpx.Response(200, json={"dataPoints": pts})
+
+    return httpx.MockTransport(handler)
+
+
+def _setup_google_health_engine(tmp_path, name: str, monkeypatch, counter: dict[str, int], *, sleep_on_meta: float = 0.0, workers: int = 2):
+    import httpx
+    from health_by import db
+    from health_by.config import Config
+    from health_by.providers.google_health.provider import GoogleHealthProvider
+
+    data_dir = tmp_path / name
+    data_dir.mkdir(parents=True, exist_ok=True)
+    cfg = Config(data_dir=data_dir)
+    conn = db.connect(cfg.db_path)
+    db.migrate(conn)
+    provider = GoogleHealthProvider(pace_ms=0)
+    monkeypatch.setitem(PROVIDERS, "google-health", provider)
+    storage.set_setting(conn, "provider", "google-health")
+    eng = Engine(cfg, conn)
+    eng.workers = workers
+    eng.save_credentials_for(
+        "google-health",
+        {
+            "client_id": "cid",
+            "client_secret": "sec",
+            "tokens": {"access_token": "tok", "refresh_token": "rt", "expires_at": time.time() + 3600},
+        },
+        conn,
+    )
+    eng._http = httpx.Client(transport=_mock_google_health_transport(counter, sleep_on_meta=sleep_on_meta))
+    return eng, conn, provider
+
+
+def _normalize_day_dict(d: dict) -> dict:
+    copy = dict(d)
+    copy.pop("generated_at", None)
+    return copy
+
+
+def test_engine_batch_sync_and_background_deduplicate_and_match_single_day(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from health_by.cli import main as cli_main
+    from health_by.util import iso_range
+
+    ensure_builtin_providers()
+    dates_14 = iso_range(DAY, 14)
+
+    # 1. Single-day baseline (14 independent sync_day calls -> 420 HTTP calls)
+    c_single: dict[str, int] = {}
+    eng_single, conn_single, _ = _setup_google_health_engine(tmp_path, "single", monkeypatch, c_single)
+    try:
+        for d in dates_14:
+            eng_single.sync_day(d)
+        assert c_single["total"] == 420
+
+        # 2. Batched sync_days (14 days -> 56 HTTP calls)
+        c_batch: dict[str, int] = {}
+        eng_batch, conn_batch, _ = _setup_google_health_engine(tmp_path, "batch", monkeypatch, c_batch)
+        try:
+            results = eng_batch.sync_days(dates_14)
+            assert len(results) == 14
+            assert all(r["status"] == "ok" for r in results)
+            assert c_batch["total"] == 56
+
+            # 3. Concurrent background _run_batch (4 workers, artificial meta delay -> still 56 HTTP calls)
+            c_bg: dict[str, int] = {}
+            eng_bg, conn_bg, _ = _setup_google_health_engine(
+                tmp_path, "bg", monkeypatch, c_bg, sleep_on_meta=0.02, workers=4
+            )
+            try:
+                eng_bg.start_background(dates_14)
+                deadline = time.time() + 15
+                while eng_bg.is_running() and time.time() < deadline:
+                    time.sleep(0.02)
+                assert not eng_bg.is_running()
+                assert eng_bg.last_result is not None
+                assert eng_bg.last_result["status"] == "ok"
+                assert c_bg["total"] == 56
+
+                # Verify identical DaySnapshot output across single, sync_days, and start_background
+                for d in dates_14:
+                    s_day = _normalize_day_dict(storage.get_day(conn_single, d))
+                    b_day = _normalize_day_dict(storage.get_day(conn_batch, d))
+                    bg_day = _normalize_day_dict(storage.get_day(conn_bg, d))
+                    assert b_day == s_day
+                    assert bg_day == s_day
+
+                # Verify raw_days offline retranslation produces identical output
+                runner = CliRunner()
+                r1 = runner.invoke(cli_main, ["--lang", "en", "--data", str(tmp_path / "single"), "retranslate", "--all"])
+                r2 = runner.invoke(cli_main, ["--lang", "en", "--data", str(tmp_path / "batch"), "retranslate", "--all"])
+                assert r1.exit_code == 0, r1.output
+                assert r2.exit_code == 0, r2.output
+                for d in dates_14:
+                    assert _normalize_day_dict(storage.get_day(conn_batch, d)) == _normalize_day_dict(
+                        storage.get_day(conn_single, d)
+                    )
+            finally:
+                eng_bg.shutdown()
+                eng_bg.close()
+                conn_bg.close()
+        finally:
+            eng_batch.shutdown()
+            eng_batch.close()
+            conn_batch.close()
+    finally:
+        eng_single.shutdown()
+        eng_single.close()
+        conn_single.close()
+
+
+@pytest.mark.parametrize("days,expected_calls", [(1, 30), (14, 56), (30, 130), (90, 334)])
+def test_engine_sync_days_exact_request_counts(tmp_path, monkeypatch, days, expected_calls):
+    from health_by.util import iso_range
+
+    ensure_builtin_providers()
+    counter: dict[str, int] = {}
+    eng, conn, provider = _setup_google_health_engine(tmp_path, f"days_{days}", monkeypatch, counter)
+    pacer_waits = {"n": 0}
+    orig_wait = provider._pacer.wait
+
+    def counted_wait():
+        pacer_waits["n"] += 1
+        return orig_wait()
+
+    provider._pacer.wait = counted_wait
+    try:
+        results = eng.sync_days(iso_range(DAY, days))
+        assert len(results) == days
+        assert all(r["status"] == "ok" for r in results)
+        assert counter["total"] == expected_calls
+        assert pacer_waits["n"] == expected_calls
+    finally:
+        eng.shutdown()
+        eng.close()
+        conn.close()
+

@@ -392,3 +392,141 @@ def test_401_is_not_retried_and_asks_for_reconnect():
     with pytest.raises(ProviderAuthError):
         client.get("/x", "tok")
     assert calls["n"] == 1, "授权失效重试没有意义"
+
+
+# ---------- 批次共享与分块去重 ----------
+
+
+def test_batch_context_chunks_contiguous_and_non_contiguous_dates():
+    from health_by.providers.google_health.provider import BatchFetchContext
+    from health_by.providers.google_health.registry import ECG_DAYS
+    from health_by.util import iso_range, shift_iso
+
+    provider = GoogleHealthProvider(pace_ms=0)
+    assert provider.create_batch_context([DAY]) is None
+
+    ctx14 = BatchFetchContext(iso_range(DAY, 14))
+    assert len(ctx14.trend_chunks) == 1
+    assert ctx14.trend_chunks[0] == (shift_iso(DAY, -13), shift_iso(DAY, 1))
+    assert ctx14.ecg_start == shift_iso(shift_iso(DAY, -13), -(ECG_DAYS - 1) - 1)
+
+    ctx30 = BatchFetchContext(iso_range(DAY, 30))
+    assert len(ctx30.trend_chunks) == 3
+
+    ctx90 = BatchFetchContext(iso_range(DAY, 90))
+    assert len(ctx90.trend_chunks) == 7
+
+    gapped = BatchFetchContext(["2026-06-20", "2026-06-01", "2026-06-05"])
+    assert gapped.trend_chunks == [("2026-06-01", "2026-06-06"), ("2026-06-20", "2026-06-21")]
+    assert gapped.trend_window_for("2026-06-01") == ("2026-06-01", "2026-06-06")
+    assert gapped.trend_window_for("2026-06-05") == ("2026-06-01", "2026-06-06")
+    assert gapped.trend_window_for("2026-06-20") == ("2026-06-20", "2026-06-21")
+
+
+@pytest.mark.parametrize("days,expected_calls", [(1, 30), (14, 56), (30, 130), (90, 334)])
+def test_batch_fetch_deduplicates_http_and_pacer_calls(days, expected_calls):
+    from health_by.util import iso_range
+
+    provider = GoogleHealthProvider(pace_ms=0)
+    http_calls = {"n": 0}
+    pacer_waits = {"n": 0}
+    orig_wait = provider._pacer.wait
+
+    def counted_wait():
+        pacer_waits["n"] += 1
+        return orig_wait()
+
+    provider._pacer.wait = counted_wait
+    base_handler = _routing_handler()
+
+    def handler(request):
+        http_calls["n"] += 1
+        return base_handler(request)
+
+    dates = iso_range(DAY, days)
+    batch_context = provider.create_batch_context(dates)
+    http = make_http(handler)
+    for d in dates:
+        seen_progress: list[tuple[int, int]] = []
+        raw = provider.fetch_raw(
+            d,
+            credentials={"tokens": {"access_token": "tok"}},
+            http=http,
+            on_progress=lambda completed, total, key: seen_progress.append((completed, total)),
+            batch_context=batch_context,
+        )
+        assert raw.stats == {"total": 30, "succeeded": 30}
+        assert len(seen_progress) == 30
+        assert seen_progress[-1] == (30, 30)
+
+    assert http_calls["n"] == expected_calls
+    assert pacer_waits["n"] == expected_calls
+
+
+def test_batch_fetch_error_isolated_to_chunk_and_not_shared_mutably():
+    from health_by.util import iso_range
+
+    dates = iso_range(DAY, 20)  # 2 chunks: 14 days + 6 days
+    first_chunk_start = dates[0]
+    sleep_calls = {"n": 0}
+    base_handler = _routing_handler()
+
+    def handler(request):
+        url = str(request.url)
+        if "/dataTypes/sleep/" in url:
+            sleep_calls["n"] += 1
+            if first_chunk_start in url:
+                return json_response({"error": {"message": "sleep forbidden"}}, 403)
+        return base_handler(request)
+
+    provider = GoogleHealthProvider(pace_ms=0)
+    batch_context = provider.create_batch_context(dates)
+    http = make_http(handler)
+    raws = [
+        provider.fetch_raw(
+            d,
+            credentials={"tokens": {"access_token": "tok"}},
+            http=http,
+            batch_context=batch_context,
+        )
+        for d in dates
+    ]
+
+    assert sleep_calls["n"] == 2
+    for raw in raws[:14]:
+        assert raw.stats == {"total": 30, "succeeded": 29}
+        assert raw.errors == [{"key": "sleepRaw", "message": "sleep forbidden", "status": 403}]
+    for raw in raws[14:]:
+        assert raw.stats == {"total": 30, "succeeded": 30}
+        assert raw.errors == []
+
+    # Mutating one day's error dict must not affect other days in the same chunk.
+    raws[0].errors[0]["message"] = "mutated"
+    assert raws[1].errors[0]["message"] == "sleep forbidden"
+
+
+def test_batch_fetch_never_caches_auth_error():
+    from health_by.util import iso_range
+
+    dates = iso_range(DAY, 2)
+    identity_calls = {"n": 0}
+    base_handler = _routing_handler()
+
+    def handler(request):
+        if "/users/me/identity" in str(request.url):
+            identity_calls["n"] += 1
+            if identity_calls["n"] == 1:
+                return json_response({"error": {"message": "expired"}}, 401)
+        return base_handler(request)
+
+    provider = GoogleHealthProvider(pace_ms=0)
+    batch_context = provider.create_batch_context(dates)
+    http = make_http(handler)
+
+    with pytest.raises(ProviderAuthError):
+        provider.fetch_raw(dates[0], credentials={"tokens": {"access_token": "tok"}}, http=http, batch_context=batch_context)
+
+    raw = provider.fetch_raw(dates[1], credentials={"tokens": {"access_token": "tok"}}, http=http, batch_context=batch_context)
+    assert identity_calls["n"] == 2
+    assert raw.stats == {"total": 30, "succeeded": 30}
+

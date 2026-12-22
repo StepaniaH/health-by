@@ -54,7 +54,19 @@ class Provider(ABC):
 
     # ---- 数据 ----
 
-    def fetch_raw(self, date: str, *, credentials: dict | None = None, http=None, on_progress=None) -> RawDay:
+    def create_batch_context(self, dates: list[str]) -> Any:
+        """可选：为多日批量同步创建线程安全的共享抓取上下文。"""
+        return None
+
+    def fetch_raw(
+        self,
+        date: str,
+        *,
+        credentials: dict | None = None,
+        http=None,
+        on_progress=None,
+        batch_context: Any = None,
+    ) -> RawDay:
         raise NotImplementedError
 
     def translate(self, raw: RawDay):
