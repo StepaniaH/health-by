@@ -160,6 +160,7 @@ function clearDayView() {
   const summaryEl = $("today-summary");
   if (summaryEl) summaryEl.textContent = "";
   setHidden("section-nav", true);
+  updateSectionNavOverflow($("section-nav"));
 }
 
 function showLoadError(message) {
@@ -219,6 +220,7 @@ async function load() {
     renderAll();
     setHidden("empty-state", true);
     setHidden("section-nav", false);
+    updateSectionNavOverflow($("section-nav"));
   } catch (error) {
     if (token !== state.loadToken) return;
     commitDateHeader(targetDate);
@@ -369,37 +371,160 @@ function applyPendingHash() {
   if (scrollToSection(id, { updateUrl: false })) appliedHash = id;
 }
 
+function updateSectionNavOverflow(nav) {
+  if (!nav || !nav.classList) return;
+  const parent = nav.parentElement;
+  const wrap = parent && parent.classList && typeof parent.classList.contains === "function"
+    && parent.classList.contains("section-nav-wrap")
+    ? parent
+    : null;
+  if (nav.hidden) {
+    nav.classList.toggle("has-fade-left", false);
+    nav.classList.toggle("has-fade-right", false);
+    if (wrap) {
+      wrap.classList.toggle("has-fade-left", false);
+      wrap.classList.toggle("has-fade-right", false);
+    }
+    return;
+  }
+  const maxScroll = Math.max(0, nav.scrollWidth - nav.clientWidth);
+  const overflowing = maxScroll > 2;
+  const showLeft = overflowing && nav.scrollLeft > 2;
+  const showRight = overflowing && nav.scrollLeft < maxScroll - 2;
+  nav.classList.toggle("has-fade-left", showLeft);
+  nav.classList.toggle("has-fade-right", showRight);
+  if (wrap) {
+    wrap.classList.toggle("has-fade-left", showLeft);
+    wrap.classList.toggle("has-fade-right", showRight);
+  }
+}
+
+function centerSectionNavLink(nav, link, { instant = false } = {}) {
+  if (!nav || !link || nav.hidden) return;
+  const maxScroll = Math.max(0, nav.scrollWidth - nav.clientWidth);
+  if (maxScroll <= 2) {
+    updateSectionNavOverflow(nav);
+    return;
+  }
+  const navRect = nav.getBoundingClientRect();
+  const linkRect = link.getBoundingClientRect();
+  const linkCenterInScroll = (linkRect.left - navRect.left) + nav.scrollLeft + (linkRect.width / 2);
+  const targetLeft = Math.max(0, Math.min(maxScroll, linkCenterInScroll - (nav.clientWidth / 2)));
+  if (Math.abs(targetLeft - nav.scrollLeft) >= 1) {
+    const behavior = (instant || prefersReducedMotion()) ? "auto" : "smooth";
+    if (typeof nav.scrollTo === "function") {
+      nav.scrollTo({ left: targetLeft, behavior });
+    } else {
+      nav.scrollLeft = targetLeft;
+    }
+  }
+  updateSectionNavOverflow(nav);
+}
+
 function bindSectionNav() {
+  const nav = $("section-nav");
   const links = [...document.querySelectorAll(".section-nav a")];
   const targets = links
     .map((link) => ({ link, node: document.querySelector(link.getAttribute("href")) }))
     .filter((entry) => entry.node);
   if (!targets.length) return;
+
+  let activeLink = null;
+  let pendingClickLink = null;
+  let pendingClickTimer = null;
+
+  const clearPendingClick = () => {
+    pendingClickLink = null;
+    if (pendingClickTimer) {
+      clearTimeout(pendingClickTimer);
+      pendingClickTimer = null;
+    }
+  };
+
+  const setActiveLink = (link, { center = true, instant = false } = {}) => {
+    const changed = link !== activeLink;
+    activeLink = link;
+    for (const entry of targets) {
+      entry.link.classList.toggle("active", entry.link === link);
+      if (entry.link === link) entry.link.setAttribute("aria-current", "true");
+      else entry.link.removeAttribute("aria-current");
+    }
+    if (center && changed) {
+      centerSectionNavLink(nav, link, { instant });
+    } else {
+      updateSectionNavOverflow(nav);
+    }
+  };
+
   for (const { link } of targets) {
     link.addEventListener("click", (event) => {
       event.preventDefault();
       const id = link.getAttribute("href").slice(1);
       if (!scrollToSection(id)) {
         toast(t("web.dashboard.bindSectionNav.35c2e6ee8"), false, true);
+        return;
       }
+      clearPendingClick();
+      if (!prefersReducedMotion()) {
+        pendingClickLink = link;
+        pendingClickTimer = setTimeout(clearPendingClick, 800);
+      }
+      setActiveLink(link, { center: true });
+      centerSectionNavLink(nav, link);
     });
   }
+
   const update = () => {
     let current = targets[0];
     for (const entry of targets) {
       if (entry.node.hidden) continue;
       if (entry.node.getBoundingClientRect().top <= 140) current = entry;
     }
-    for (const entry of targets) {
-      entry.link.classList.toggle("active", entry === current);
-      if (entry === current) entry.link.setAttribute("aria-current", "true");
-      else entry.link.removeAttribute("aria-current");
+    if (pendingClickLink) {
+      if (current.link === pendingClickLink) {
+        clearPendingClick();
+      } else {
+        updateSectionNavOverflow(nav);
+        return;
+      }
     }
+    setActiveLink(current.link, { center: true });
   };
+
+  const refreshOverflow = () => updateSectionNavOverflow(nav);
+
   navUpdate = update;
   update();
   window.addEventListener("scroll", update, { passive: true });
-  window.addEventListener("resize", update, { passive: true });
+  window.addEventListener("resize", () => {
+    update();
+    if (activeLink) centerSectionNavLink(nav, activeLink, { instant: true });
+  }, { passive: true });
+  window.addEventListener("scrollend", clearPendingClick, { passive: true });
+  window.addEventListener("wheel", clearPendingClick, { passive: true });
+  window.addEventListener("touchstart", clearPendingClick, { passive: true });
+
+  if (nav) {
+    nav.addEventListener("scroll", refreshOverflow, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(refreshOverflow);
+      ro.observe(nav);
+    }
+  }
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    const mo = new MutationObserver(() => {
+      refreshOverflow();
+      if (activeLink) centerSectionNavLink(nav, activeLink, { instant: true });
+    });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+  }
+  const langSelect = document.querySelector("[data-language-select]");
+  if (langSelect) {
+    langSelect.addEventListener("change", refreshOverflow);
+  }
+  if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+    document.fonts.ready.then(refreshOverflow);
+  }
 }
 
 function bindControls() {
