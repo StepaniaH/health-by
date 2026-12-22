@@ -285,35 +285,139 @@ export function achievementsBlock(key, goalText, title) {
     h("h3", { text: t("web.dashboard.achievementsBlock.4bf6e2db3", {p1: title || t("web.dashboard.achievementsBlock.57060c88a"), p2: summary.window_days}) }),
     h("span", { text: t("web.dashboard.achievementsBlock.ce57c8e77", {p1: summary.achieved, p2: summary.total}) }),
   ]));
-  wrap.appendChild(stripFor("", all, key, goalText));
+  const readout = h("div", {
+    class: "strip-readout num is-idle",
+    role: "status",
+    "aria-live": "polite",
+    "aria-atomic": "true",
+    text: t("web.dashboard.strip.idle"),
+  });
+  wrap.appendChild(stripFor("", all, key, goalText, readout));
   wrap.appendChild(h("div", { class: "strip-legend" }, [
     h("span", {}, [h("i", { class: "sw done" }), t("web.dashboard.achievementsBlock.09dfac88c")]),
     h("span", {}, [h("i", { class: "sw partial" }), t("web.dashboard.achievementsBlock.fa6104f7c")]),
     h("span", {}, [h("i", { class: "sw" }), t("web.dashboard.achievementsBlock.3b34e0416")]),
     h("span", { class: "dates", text: `${all[0].date} → ${all[all.length - 1].date}` }),
   ]));
+  wrap.appendChild(readout);
   return wrap;
 }
 
-export function stripFor(label, achievements, key, goalText) {
+export function stripFor(label, achievements, key, goalText, externalReadout = null) {
   const wrap = h("div", { class: "strip" });
   if (label) wrap.appendChild(h("span", { class: "strip-label", text: label }));
-  const cells = h("span", { class: "strip-cells" });
-  for (const entry of achievements) {
+  const cells = h("div", { class: "strip-cells", role: "group", "aria-label": label || t("web.dashboard.strip.group") });
+  const readout = externalReadout || h("div", {
+    class: "strip-readout num is-idle",
+    role: "status",
+    "aria-live": "polite",
+    "aria-atomic": "true",
+    text: t("web.dashboard.strip.idle"),
+  });
+
+  const buttons = [];
+  let activeIndex = -1;
+  let rovingIndex = 0;
+
+  const activate = (index, { focus = false } = {}) => {
+    if (index < 0 || index >= buttons.length) return;
+    if (activeIndex >= 0 && activeIndex < buttons.length) {
+      const prev = buttons[activeIndex];
+      prev.node.setAttribute("class", prev.baseClass);
+      prev.node.setAttribute("aria-pressed", "false");
+    }
+    if (rovingIndex >= 0 && rovingIndex < buttons.length) {
+      buttons[rovingIndex].node.setAttribute("tabindex", "-1");
+    }
+    activeIndex = index;
+    rovingIndex = index;
+    const item = buttons[index];
+    item.node.setAttribute("tabindex", "0");
+    item.node.setAttribute("class", `${item.baseClass} is-active`);
+    item.node.setAttribute("aria-pressed", "true");
+    readout.textContent = item.text;
+    readout.setAttribute("class", "strip-readout num is-active");
+    if (focus) item.node.focus?.();
+  };
+
+  achievements.forEach((entry, index) => {
     const ratio = entry[key];
     let klass = "strip-cell";
+    let statusText = "";
     if (ratio !== null && ratio !== undefined) {
-      if (ratio >= 1) klass += " done";
-      else if (ratio >= 0.85) klass += " partial";
+      if (ratio >= 1) {
+        klass += " done";
+        statusText = t("web.dashboard.achievementsBlock.09dfac88c");
+      } else if (ratio >= 0.85) {
+        klass += " partial";
+        statusText = t("web.dashboard.achievementsBlock.fa6104f7c");
+      } else {
+        statusText = t("web.dashboard.achievementsBlock.3b34e0416");
+      }
     }
-    const cell = h("span", { class: klass });
-    cell.title = ratio === null || ratio === undefined
+    const baseText = ratio === null || ratio === undefined
       ? t("web.dashboard.stripFor.12652ca4c", {p1: entry.date})
       : (goalText ? t("achievement.goal", { date: entry.date, percent: Math.round(ratio * 100), goal: goalText })
         : t("achievement.percent", { date: entry.date, percent: Math.round(ratio * 100) }));
+    const fullText = statusText ? `${baseText} · ${statusText}` : baseText;
+    const cell = h("button", {
+      type: "button",
+      class: klass,
+      "aria-label": fullText,
+      "aria-pressed": "false",
+      tabindex: index === 0 ? "0" : "-1",
+    });
+    buttons.push({ node: cell, baseClass: klass, text: fullText });
+    cell.addEventListener("focus", () => activate(index));
+    cell.addEventListener("click", () => activate(index));
+    cell.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") activate(index);
+    });
+    cell.addEventListener("keydown", (event) => {
+      let next = null;
+      if (event.key === "ArrowRight") next = Math.min(buttons.length - 1, index + 1);
+      else if (event.key === "ArrowLeft") next = Math.max(0, index - 1);
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = buttons.length - 1;
+      if (next !== null) {
+        event.preventDefault();
+        activate(next, { focus: true });
+      }
+    });
     cells.appendChild(cell);
-  }
+  });
+
+  const indexAtClientX = (clientX) => {
+    const rect = cells.getBoundingClientRect?.();
+    if (!rect || !rect.width || !buttons.length) return -1;
+    const frac = Math.min(0.999999, Math.max(0, (clientX - rect.left) / rect.width));
+    return Math.floor(frac * buttons.length);
+  };
+  let dragging = false;
+  cells.addEventListener("pointerdown", (event) => {
+    dragging = true;
+    cells.setPointerCapture?.(event.pointerId);
+    const idx = indexAtClientX(event.clientX);
+    if (idx >= 0) activate(idx);
+  });
+  cells.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const idx = indexAtClientX(event.clientX);
+    if (idx >= 0) activate(idx);
+  });
+  const endDrag = (event) => {
+    if (!dragging) return;
+    dragging = false;
+    try { cells.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
+  };
+  cells.addEventListener("pointerup", endDrag);
+  cells.addEventListener("pointercancel", endDrag);
+
   wrap.appendChild(cells);
+  if (!externalReadout) {
+    const host = h("div", { class: "strip-wrap" }, [wrap, readout]);
+    return host;
+  }
   return wrap;
 }
 

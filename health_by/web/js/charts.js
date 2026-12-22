@@ -23,11 +23,178 @@ function el(name, attrs = {}) {
   return node;
 }
 
-function withTitle(node, text) {
-  const title = el("title");
-  title.textContent = text;
-  node.appendChild(title);
+function htmlEl(tag, attrs = {}) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "text") node.textContent = value;
+    else if (key === "class") node.setAttribute("class", value);
+    else node.setAttribute(key, String(value));
+  }
   return node;
+}
+
+function createGuideLine(y1, y2) {
+  return el("line", {
+    class: "chart-guide",
+    x1: 0,
+    x2: 0,
+    y1,
+    y2,
+    visibility: "hidden",
+    "pointer-events": "none",
+  });
+}
+
+function wrapInteractiveChart({
+  svg,
+  ariaLabel,
+  items,
+  width,
+  height,
+  guideLine = null,
+  is2D = false,
+  roleItem = "button",
+}) {
+  svg.setAttribute("role", "group");
+  svg.setAttribute("aria-label", ariaLabel);
+  if (!items || !items.length) return svg;
+
+  const frame = htmlEl("div", { class: "chart-frame", "data-chart-interactive": "true" });
+  const readout = htmlEl("div", {
+    class: "chart-readout num is-idle",
+    role: "status",
+    "aria-live": "polite",
+    "aria-atomic": "true",
+    text: t("web.charts.readout.idle"),
+  });
+  frame.appendChild(readout);
+  frame.appendChild(svg);
+
+  let activeIndex = -1;
+  let rovingIndex = 0;
+
+  const setActive = (index, { focus = false } = {}) => {
+    if (index < 0 || index >= items.length) return;
+    if (activeIndex >= 0 && activeIndex < items.length) {
+      const prev = items[activeIndex];
+      prev.el.setAttribute("data-active", "false");
+      if (prev.baseR !== undefined) prev.el.setAttribute("r", String(prev.baseR));
+    }
+    if (rovingIndex >= 0 && rovingIndex < items.length) {
+      items[rovingIndex].el.setAttribute("tabindex", "-1");
+    }
+    activeIndex = index;
+    rovingIndex = index;
+    const item = items[index];
+    item.el.setAttribute("tabindex", "0");
+    item.el.setAttribute("data-active", "true");
+    if (item.baseR !== undefined) {
+      item.el.setAttribute("r", String(Math.max(item.baseR + 1.4, 3.6)));
+    }
+    if (guideLine) {
+      guideLine.setAttribute("x1", String(item.cx));
+      guideLine.setAttribute("x2", String(item.cx));
+      guideLine.setAttribute("visibility", "visible");
+    }
+    readout.textContent = t("web.charts.readout.selected", { value: item.text });
+    readout.setAttribute("class", "chart-readout num is-active");
+    if (focus) item.el.focus?.();
+  };
+
+  items.forEach((item, index) => {
+    item.el.setAttribute("data-chart-item", "true");
+    item.el.setAttribute("data-active", "false");
+    item.el.setAttribute("role", roleItem);
+    item.el.setAttribute("aria-label", item.text);
+    item.el.setAttribute("tabindex", index === rovingIndex ? "0" : "-1");
+    if (item.el.tagName?.toLowerCase?.() === "circle" || item.el.tag === "circle") {
+      const rAttr = Number(item.el.getAttribute?.("r"));
+      if (Number.isFinite(rAttr) && rAttr > 0) item.baseR = rAttr;
+    }
+    item.el.addEventListener("focus", () => setActive(index));
+    item.el.addEventListener("keydown", (event) => {
+      let next = null;
+      if (event.key === "ArrowRight") {
+        next = Math.min(items.length - 1, index + 1);
+      } else if (event.key === "ArrowLeft") {
+        next = Math.max(0, index - 1);
+      } else if (event.key === "Home") {
+        if (is2D && item.row !== undefined && !event.ctrlKey) {
+          next = items.findIndex((candidate) => candidate.row === item.row);
+        } else {
+          next = 0;
+        }
+      } else if (event.key === "End") {
+        if (is2D && item.row !== undefined && !event.ctrlKey) {
+          for (let k = items.length - 1; k >= 0; k--) {
+            if (items[k].row === item.row) { next = k; break; }
+          }
+        } else {
+          next = items.length - 1;
+        }
+      } else if (is2D && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+        const dir = event.key === "ArrowDown" ? 1 : -1;
+        const maxRow = Math.max(...items.map((candidate) => candidate.row ?? 0));
+        for (let r = (item.row ?? 0) + dir; r >= 0 && r <= maxRow; r += dir) {
+          let bestIdx = -1;
+          let bestDist = Infinity;
+          for (let k = 0; k < items.length; k++) {
+            if (items[k].row !== r) continue;
+            const dist = Math.abs((items[k].col ?? 0) - (item.col ?? 0));
+            if (dist < bestDist) { bestDist = dist; bestIdx = k; }
+          }
+          if (bestIdx >= 0) { next = bestIdx; break; }
+        }
+      }
+      if (next !== null && next >= 0 && next < items.length) {
+        event.preventDefault();
+        setActive(next, { focus: true });
+      }
+    });
+  });
+
+  const findNearest = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect?.();
+    if (!rect || !rect.width || !rect.height) return -1;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    const svgY = ((clientY - rect.top) / rect.height) * height;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const dist = is2D
+        ? Math.hypot(item.cx - svgX, (item.cy ?? 0) - svgY)
+        : Math.abs(item.cx - svgX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  let dragging = false;
+  svg.addEventListener("pointerdown", (event) => {
+    dragging = true;
+    svg.setPointerCapture?.(event.pointerId);
+    const idx = findNearest(event.clientX, event.clientY);
+    if (idx >= 0) setActive(idx);
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!dragging && event.pointerType !== "mouse") return;
+    const idx = findNearest(event.clientX, event.clientY);
+    if (idx >= 0) setActive(idx);
+  });
+  const endDrag = (event) => {
+    if (!dragging) return;
+    dragging = false;
+    try { svg.releasePointerCapture?.(event.pointerId); } catch { /* ignore */ }
+  };
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
+
+  return frame;
 }
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -51,6 +218,11 @@ function formatIsoMonthDay(dayNum) {
   return iso.slice(5);
 }
 
+function formatShortDate(value) {
+  const dayNum = parseIsoDay(value);
+  return dayNum !== null ? formatIsoMonthDay(dayNum) : String(value || "");
+}
+
 export const SLEEP_STAGE_LABELS = { deep: t("web.charts.labels.ee3d90ef1"), light: t("web.charts.labels.7073c4c57"), rem: t("web.charts.labels.64e20b077"), wake: t("web.charts.labels.c19450348") };
 export const SLEEP_STAGE_COLORS = {
   deep: "var(--m-sleep-deep)",
@@ -64,10 +236,12 @@ export function barChart({ points, goal = null, color = "var(--m-steps)", unit =
   const values = points.map((p) => p.value).filter((v) => v !== null && v !== undefined);
   if (!values.length) return null;
   const max = Math.max(...values, goal || 0, 1);
-  const left = yAxis ? 34 : 2;
-  const right = 2;
-  const labelSpace = axisLabels ? 15 : 0;
+  const left = yAxis ? 36 : 2;
+  const right = 4;
+  const top = yAxis ? 10 : 4;
+  const labelSpace = axisLabels ? 16 : 0;
   const bottom = height - 2 - labelSpace;
+  const plotHeight = Math.max(1, bottom - top);
   const gap = points.length > 40 ? 1 : 3;
   const plotWidth = width - left - right;
   const barWidth = Math.max(1.5, (plotWidth - gap * (points.length - 1)) / points.length);
@@ -79,11 +253,11 @@ export function barChart({ points, goal = null, color = "var(--m-steps)", unit =
     tickStep = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 4 ? 4 : normalized <= 5 ? 5 : 10) * magnitude;
     scaleMax = Math.ceil(max / tickStep) * tickStep;
   }
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   if (yAxis) {
     const formatTick = (value) => (scaleMax >= 1000 ? `${(value / 1000).toFixed(value % 1000 ? 1 : 0)}k` : String(Math.round(value)));
     for (let value = 0; value <= scaleMax + 1e-9; value += tickStep) {
-      const rowY = bottom - (value / scaleMax) * (bottom - 2 - 4);
+      const rowY = bottom - (value / scaleMax) * plotHeight;
       svg.appendChild(el("line", { x1: left, x2: width - right, y1: rowY, y2: rowY, stroke: value === 0 ? "var(--rule)" : "var(--rule-soft)", "stroke-width": 1 }));
       const tick = el("text", { x: left - 5, y: rowY + 3, "font-size": 9, fill: "var(--ink-3)", "text-anchor": "end" });
       tick.textContent = formatTick(value);
@@ -92,22 +266,27 @@ export function barChart({ points, goal = null, color = "var(--m-steps)", unit =
   } else {
     svg.appendChild(el("line", { x1: left, x2: width - right, y1: bottom, y2: bottom, stroke: "var(--rule)", "stroke-width": 1 }));
   }
+  const guideLine = createGuideLine(top, bottom);
+  svg.appendChild(guideLine);
+  const items = [];
   points.forEach((point, index) => {
     if (point.value === null || point.value === undefined) return;
-    const barHeight = Math.max(1.5, (point.value / scaleMax) * (bottom - 2 - 4));
+    const barHeight = Math.max(1.5, (point.value / scaleMax) * plotHeight);
+    const barX = left + index * (barWidth + gap);
     const rect = el("rect", {
-      x: left + index * (barWidth + gap),
+      x: barX,
       y: bottom - barHeight,
       width: barWidth,
       height: barHeight,
       fill: color,
       rx: 1,
     });
-    withTitle(rect, `${point.label}${t("separator.colon")}${point.value}${unit}`);
+    const text = `${point.label}${t("separator.colon")}${point.value}${unit}`;
+    items.push({ el: rect, cx: barX + barWidth / 2, text });
     svg.appendChild(rect);
   });
   if (goal) {
-    const y = bottom - (goal / scaleMax) * (bottom - 2 - 4);
+    const y = bottom - (goal / scaleMax) * plotHeight;
     svg.appendChild(el("line", {
       x1: left, x2: width - right, y1: y, y2: y,
       stroke: "var(--ink-3)", "stroke-dasharray": "3 4", "stroke-width": 1,
@@ -124,10 +303,10 @@ export function barChart({ points, goal = null, color = "var(--m-steps)", unit =
       svg.appendChild(label);
     });
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
-export function lineChart({ points, baseline = null, color = "var(--m-heart)", unit = "", width = 640, height = 110, ariaLabel = t("web.charts.lineChart.c24656699") }) {
+export function lineChart({ points, baseline = null, color = "var(--m-heart)", unit = "", width = 640, height = 110, ariaLabel = t("web.charts.lineChart.c24656699"), yAxis = true, xAxis = true, yFormat = null }) {
   width = fitWidth(width);
   const validIndices = points.map((p, i) => (p.value !== null && p.value !== undefined ? i : -1)).filter((i) => i >= 0);
   if (!validIndices.length) return null;
@@ -135,19 +314,42 @@ export function lineChart({ points, baseline = null, color = "var(--m-heart)", u
   let min = Math.min(...values, ...(baseline !== null && baseline !== undefined ? [baseline] : []));
   let max = Math.max(...values, ...(baseline !== null && baseline !== undefined ? [baseline] : []));
   if (min === max) { min -= 1; max += 1; }
-  const pad = 4;
-  const plotWidth = Math.max(0, width - pad * 2);
+  const margin = (max - min) * 0.12;
+  min -= margin;
+  max += margin;
+  const pad = { l: yAxis ? 48 : 4, r: 10, t: 10, b: xAxis ? 20 : 4 };
+  const plotWidth = Math.max(0, width - pad.l - pad.r);
+  const plotHeight = Math.max(1, height - pad.t - pad.b);
   const dayNumbers = points.map((p) => parseIsoDay(p.date ?? p.label));
   const useCalendarDays = points.length > 0 && dayNumbers.every((day) => day !== null);
   const xCoords = useCalendarDays ? dayNumbers : points.map((_, i) => i);
   const minX = Math.min(...xCoords);
   const maxX = Math.max(...xCoords);
   const xSpan = maxX - minX;
-  const x = (i) => (xSpan > 0 ? pad + ((xCoords[i] - minX) / xSpan) * plotWidth : pad + plotWidth / 2);
-  const y = (v) => height - pad - ((v - min) / (max - min)) * (height - pad * 2);
+  const xPos = (coord) => (xSpan > 0 ? pad.l + ((coord - minX) / xSpan) * plotWidth : pad.l + plotWidth / 2);
+  const x = (i) => xPos(xCoords[i]);
+  const y = (v) => height - pad.b - ((v - min) / (max - min)) * plotHeight;
 
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
-  svg.appendChild(el("line", { x1: 2, x2: width - 2, y1: height - 2, y2: height - 2, stroke: "var(--rule)", "stroke-width": 1 }));
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
+  if (yAxis) {
+    const rawStep = Math.max(max - min, 1e-6) / 3;
+    const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const normalized = rawStep / magnitude;
+    const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+    const formatY = yFormat || ((v) => `${Number(v.toFixed(step < 1 ? 1 : 0))}${unit}`);
+    const ticks = [];
+    for (let value = Math.ceil(min / step) * step; value <= max + 1e-9; value += step) ticks.push(value);
+    for (const levelValue of ticks) {
+      const levelY = y(levelValue);
+      svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: levelY, y2: levelY, stroke: "var(--rule-soft)", "stroke-width": 1 }));
+      const label = el("text", { x: pad.l - 6, y: levelY + 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "end" });
+      label.textContent = formatY(levelValue);
+      svg.appendChild(label);
+    }
+  }
+  svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: height - pad.b, y2: height - pad.b, stroke: "var(--rule)", "stroke-width": 1 }));
+  const guideLine = createGuideLine(pad.t, height - pad.b);
+  svg.appendChild(guideLine);
   if (useCalendarDays) {
     // 连续相邻日画实线；跨越缺测多日用淡虚线连接，既保留稀疏称重趋势又不误导成连续观测。
     let solid = [];
@@ -182,24 +384,57 @@ export function lineChart({ points, baseline = null, color = "var(--m-heart)", u
       fill: "none", stroke: color, "stroke-width": 1.75, "stroke-linejoin": "round", "stroke-linecap": "round",
     }));
   }
+  const items = [];
   validIndices.forEach((i, order) => {
     const isLast = order === validIndices.length - 1;
+    const cx = x(i);
+    const cy = y(points[i].value);
     const dot = el("circle", {
-      cx: x(i), cy: y(points[i].value),
+      cx, cy,
       r: isLast ? 2.8 : 1.8,
       fill: color, opacity: isLast ? 1 : 0.55,
     });
-    withTitle(dot, `${points[i].label}${t("separator.colon")}${points[i].value}${unit}`);
+    const text = `${points[i].label || points[i].date || ""}${t("separator.colon")}${points[i].value}${unit}`;
+    items.push({ el: dot, cx, cy, text });
     svg.appendChild(dot);
   });
   if (baseline !== null && baseline !== undefined) {
     const by = y(baseline);
     svg.appendChild(el("line", {
-      x1: pad, x2: width - pad, y1: by, y2: by,
+      x1: pad.l, x2: width - pad.r, y1: by, y2: by,
       stroke: "var(--ink-3)", "stroke-dasharray": "3 4", "stroke-width": 1,
     }));
   }
-  return svg;
+  if (xAxis && points.length) {
+    if (xSpan === 0) {
+      const only = el("text", { x: xPos(minX), y: height - 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "middle" });
+      only.textContent = points[0].label || formatShortDate(points[0].date) || "";
+      svg.appendChild(only);
+    } else {
+      const first = el("text", { x: pad.l, y: height - 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "start" });
+      first.textContent = points[0].label || formatShortDate(points[0].date) || "";
+      svg.appendChild(first);
+      if (xSpan >= 2 && plotWidth >= 180) {
+        const midCoord = Math.round((minX + maxX) / 2);
+        let midText = "";
+        if (useCalendarDays) {
+          const exactIdx = xCoords.indexOf(midCoord);
+          midText = exactIdx >= 0 ? (points[exactIdx].label || formatShortDate(points[exactIdx].date) || "") : formatIsoMonthDay(midCoord);
+        } else {
+          midText = points[midCoord]?.label || "";
+        }
+        if (midText) {
+          const mid = el("text", { x: xPos(midCoord), y: height - 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "middle" });
+          mid.textContent = midText;
+          svg.appendChild(mid);
+        }
+      }
+      const last = el("text", { x: width - pad.r, y: height - 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "end" });
+      last.textContent = points[points.length - 1].label || formatShortDate(points[points.length - 1].date) || "";
+      svg.appendChild(last);
+    }
+  }
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
 export function stageBar({ stages, width = 640, height = 18, ariaLabel = t("web.charts.stageBar.ebfb0ca69") }) {
@@ -207,19 +442,21 @@ export function stageBar({ stages, width = 640, height = 18, ariaLabel = t("web.
   const keys = ["deep", "light", "rem", "wake"].filter((key) => (stages[key] || 0) > 0);
   const total = keys.reduce((sum, key) => sum + (stages[key] || 0), 0);
   if (!total) return null;
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   let offset = 0;
+  const items = [];
   keys.forEach((key) => {
     const segmentWidth = ((stages[key] || 0) / total) * width;
     const rect = el("rect", {
       x: offset, y: 0, width: Math.max(1, segmentWidth), height,
       fill: SLEEP_STAGE_COLORS[key], opacity: 0.9, rx: 1.5,
     });
-    withTitle(rect, t("web.charts.stageBar.67d849bb4", {p1: SLEEP_STAGE_LABELS[key], p2: stages[key]}));
+    const text = t("web.charts.stageBar.67d849bb4", {p1: SLEEP_STAGE_LABELS[key], p2: stages[key]});
+    items.push({ el: rect, cx: offset + segmentWidth / 2, text });
     svg.appendChild(rect);
     offset += segmentWidth;
   });
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height });
 }
 
 // 一天的时间轴缎带：睡眠阶段带（上）/ 运动段（中）/ 分时步数柱（下）/ 小时刻度
@@ -244,13 +481,16 @@ export function timelineRibbon({ sleep = null, stages = [], intraday = [], worko
     return Number.isNaN(parsed.getTime()) ? null : parsed.getHours() + parsed.getMinutes() / 60;
   };
 
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   // 每 3 小时一条纵向参考线（给中段空白以结构感）
   for (const hour of [3, 6, 9, 12, 15, 18, 21]) {
     const gridX = x(hour);
     svg.appendChild(el("line", { x1: gridX, x2: gridX, y1: 6, y2: BASE, stroke: "var(--rule)", "stroke-width": 1 }));
   }
   svg.appendChild(el("line", { x1: PAD, x2: width - PAD, y1: BASE, y2: BASE, stroke: "var(--rule)", "stroke-width": 1 }));
+  const guideLine = createGuideLine(6, BASE);
+  svg.appendChild(guideLine);
+  const items = [];
 
   // 睡眠带（跨夜会话取当日可见段；有阶段明细则按阶段着色）
   if (hasSleep) {
@@ -270,15 +510,19 @@ export function timelineRibbon({ sleep = null, stages = [], intraday = [], worko
             x: x0, y: SLEEP_Y, width: x1 - x0, height: SLEEP_H,
             fill: SLEEP_STAGE_COLORS[segment.stage] || "var(--m-sleep)", rx: 1.5,
           });
-          withTitle(rect, `${SLEEP_STAGE_LABELS[segment.stage] || segment.stage} ${String(segment.start).slice(11, 16)}–${String(segment.end).slice(11, 16)}`);
+          const text = `${SLEEP_STAGE_LABELS[segment.stage] || segment.stage} ${String(segment.start).slice(11, 16)}–${String(segment.end).slice(11, 16)}`;
+          items.push({ el: rect, cx: (x0 + x1) / 2, text });
           svg.appendChild(rect);
         }
       } else {
+        const x0 = x(start);
+        const w = Math.max(1, x(end) - x0);
         const rect = el("rect", {
-          x: x(start), y: SLEEP_Y, width: Math.max(1, x(end) - x(start)), height: SLEEP_H,
+          x: x0, y: SLEEP_Y, width: w, height: SLEEP_H,
           fill: "var(--m-sleep)", opacity: 0.42, rx: 1.5,
         });
-        withTitle(rect, t("web.charts.timelineRibbon.398783a24", {p1: String(sleep.start_time).slice(11, 16), p2: String(sleep.end_time).slice(11, 16)}));
+        const text = t("web.charts.timelineRibbon.398783a24", {p1: String(sleep.start_time).slice(11, 16), p2: String(sleep.end_time).slice(11, 16)});
+        items.push({ el: rect, cx: x0 + w / 2, text });
         svg.appendChild(rect);
       }
     }
@@ -289,16 +533,17 @@ export function timelineRibbon({ sleep = null, stages = [], intraday = [], worko
     const start = fracOfIso(workout.start_time);
     if (start === null) continue;
     const duration = workout.duration_minutes || 0;
-    const spanWidth = Math.max(2.5, x(start + duration / 60) - x(start));
-    const column = el("rect", { x: x(start), y: 6, width: spanWidth, height: BASE - 6, fill: "var(--ink)", opacity: 0.05 });
-    withTitle(column, t("web.charts.timelineRibbon.c8aba3c5c", {p1: workout.name}));
+    const x0 = x(start);
+    const spanWidth = Math.max(2.5, x(start + duration / 60) - x0);
+    const column = el("rect", { x: x0, y: 6, width: spanWidth, height: BASE - 6, fill: "var(--ink)", opacity: 0.05 });
     svg.appendChild(column);
     const rect = el("rect", {
-      x: x(start), y: WORKOUT_Y,
+      x: x0, y: WORKOUT_Y,
       width: spanWidth, height: WORKOUT_H,
       fill: "var(--ink)", opacity: 0.85, rx: 1.5,
     });
-    withTitle(rect, t("web.charts.timelineRibbon.ccc806e8f", {p1: workout.name, p2: String(workout.start_time).slice(11, 16), p3: Math.round(duration)}));
+    const text = t("web.charts.timelineRibbon.ccc806e8f", {p1: workout.name, p2: String(workout.start_time).slice(11, 16), p3: Math.round(duration)});
+    items.push({ el: rect, cx: x0 + spanWidth / 2, text });
     svg.appendChild(rect);
   }
 
@@ -315,11 +560,13 @@ export function timelineRibbon({ sleep = null, stages = [], intraday = [], worko
     for (const [hour, value] of byHour) {
       const barHeight = Math.max(1.5, (value / max) * BAR_MAX);
       const barWidth = Math.min(slot * 0.62, 18);
+      const bx = x(hour) + slot / 2 - barWidth / 2;
       const rect = el("rect", {
-        x: x(hour) + slot / 2 - barWidth / 2, y: BASE - barHeight,
+        x: bx, y: BASE - barHeight,
         width: barWidth, height: barHeight, fill: "var(--m-steps)", rx: 1,
       });
-      withTitle(rect, t("web.charts.timelineRibbon.23974cbad", {p1: String(hour).padStart(2, "0"), value: value}));
+      const text = t("web.charts.timelineRibbon.23974cbad", {p1: String(hour).padStart(2, "0"), value: value});
+      items.push({ el: rect, cx: bx + barWidth / 2, text });
       svg.appendChild(rect);
     }
   }
@@ -336,7 +583,8 @@ export function timelineRibbon({ sleep = null, stages = [], intraday = [], worko
     label.textContent = t("web.charts.timelineRibbon.82074298d", {hour: hour});
     svg.appendChild(label);
   }
-  return svg;
+  items.sort((a, b) => a.cx - b.cx);
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
 // 散点 + 趋势线（交叉关联）
@@ -360,7 +608,7 @@ export function scatterChart({
   const px = (v) => pad.l + ((v - xmin) / (xmax - xmin)) * (width - pad.l - pad.r);
   const py = (v) => height - pad.b - ((v - ymin) / (ymax - ymin)) * (height - pad.t - pad.b);
 
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   svg.appendChild(el("line", { x1: pad.l, x2: pad.l, y1: pad.t, y2: height - pad.b, stroke: "var(--rule)" }));
   svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: height - pad.b, y2: height - pad.b, stroke: "var(--rule)" }));
   for (const fraction of [0, 0.5, 1]) {
@@ -399,12 +647,17 @@ export function scatterChart({
     note.textContent = annotation;
     svg.appendChild(note);
   }
-  for (const point of points) {
-    const dot = el("circle", { cx: px(point.x), cy: py(point.y), r: 2.3, fill: color, opacity: 0.55 });
-    withTitle(dot, point.label || "");
+  const sortedPoints = [...points].sort((a, b) => a.x - b.x);
+  const items = [];
+  for (const point of sortedPoints) {
+    const cx = px(point.x);
+    const cy = py(point.y);
+    const dot = el("circle", { cx, cy, r: 2.3, fill: color, opacity: 0.55 });
+    const text = point.label || `${xFormat(point.x)} · ${yFormat(point.y)}`;
+    items.push({ el: dot, cx, cy, text });
     svg.appendChild(dot);
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, is2D: true });
 }
 
 // 基线带折线：值 + 滚动均值 ± 1σ（阴影为带；按真实日历日映射横坐标，跨缺天断线）
@@ -450,7 +703,7 @@ export function bandChart({
   const ticks = [];
   for (let value = Math.ceil(min / step) * step; value <= max + 1e-9; value += step) ticks.push(value);
 
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   for (const levelValue of ticks) {
     const levelY = y(levelValue);
     svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: levelY, y2: levelY, stroke: "var(--rule-soft)", "stroke-width": 1 }));
@@ -458,6 +711,8 @@ export function bandChart({
     label.textContent = yFormat(levelValue);
     svg.appendChild(label);
   }
+  const guideLine = createGuideLine(pad.t, height - pad.b);
+  svg.appendChild(guideLine);
 
   // 目标线：与柱状图同样的虚线语义，便于在趋势图上直接看达标与否
   if (goal !== null && goal !== undefined) {
@@ -515,21 +770,24 @@ export function bandChart({
     }
   });
   flushSegment();
+  const items = [];
   valueIndices.forEach((index, order) => {
     const point = points[index];
     const isLast = order === valueIndices.length - 1;
     const outOfBand = (point.lo !== null && point.lo !== undefined && point.value < point.lo)
       || (point.hi !== null && point.hi !== undefined && point.value > point.hi);
+    const cx = x(index);
+    const cy = y(point.value);
     const dot = el("circle", {
-      cx: x(index),
-      cy: y(point.value),
+      cx,
+      cy,
       r: outOfBand ? 2.5 : isLast ? 2.6 : 1.7,
       fill: outOfBand ? highlightColor : color,
       opacity: outOfBand ? 0.95 : isLast ? 1 : 0.5,
     });
     const labelText = point.label || point.date || "";
     const prefix = labelText ? labelText + t("separator.colon") : "";
-    withTitle(dot, prefix + yFormat(point.value));
+    items.push({ el: dot, cx, cy, text: prefix + yFormat(point.value) });
     svg.appendChild(dot);
   });
   if (points.length) {
@@ -561,23 +819,24 @@ export function bandChart({
       svg.appendChild(last);
     }
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
 // 作息规律：入睡/起床时刻（纵轴为时刻，默认 20:00 → 次日 10:00）
 export function sleepTimingChart({ entries, from = 20, to = 35, width = 960, height = 236, ariaLabel = t("web.charts.sleepTimingChart.138e00470") }) {
   width = fitWidth(width);
   if (!entries || entries.filter((entry) => entry.bed !== null && entry.bed !== undefined).length < 3) return null;
-  const pad = { l: 44, r: 8, t: 8, b: 24 };
+  const pad = { l: 44, r: 16, t: 8, b: 24 };
+  const plotWidth = Math.max(1, width - pad.l - pad.r);
   const y = (t) => pad.t + ((Math.min(to, Math.max(from, t)) - from) / (to - from)) * (height - pad.t - pad.b);
-  const slot = (width - pad.l - pad.r) / entries.length;
+  const slot = plotWidth / entries.length;
   const barWidth = Math.min(slot * 0.55, 20);
   const clock = (t) => {
     const hours = Math.floor(t) % 24;
     const minutes = Math.min(59, Math.round((t - Math.floor(t)) * 60));
     return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
   };
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   for (const t of [20, 22, 24, 26, 28, 30, 32, 34]) {
     const gridY = y(t);
     svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: gridY, y2: gridY, stroke: "var(--rule-soft)", "stroke-width": 1 }));
@@ -585,6 +844,9 @@ export function sleepTimingChart({ entries, from = 20, to = 35, width = 960, hei
     label.textContent = `${String(t % 24).padStart(2, "0")}:00`;
     svg.appendChild(label);
   }
+  const guideLine = createGuideLine(pad.t, height - pad.b);
+  svg.appendChild(guideLine);
+  const items = [];
   entries.forEach((entry, index) => {
     const cx = pad.l + slot * index + slot / 2;
     if (entry.bed === null || entry.bed === undefined || entry.wake === null || entry.wake === undefined) {
@@ -601,15 +863,37 @@ export function sleepTimingChart({ entries, from = 20, to = 35, width = 960, hei
       width: barWidth, height: Math.max(3, Math.abs(yWake - yBed)),
       fill: "var(--m-sleep)", opacity: 0.7, rx: 2.5,
     });
-    withTitle(rect, t("web.charts.sleepTimingChart.8d34d05d2", {p1: entry.date, p2: clock(entry.bed), p3: clock(entry.wake)}));
+    const text = t("web.charts.sleepTimingChart.8d34d05d2", {p1: entry.date, p2: clock(entry.bed), p3: clock(entry.wake)});
+    items.push({ el: rect, cx, text });
     svg.appendChild(rect);
-    if (index % 3 === 0 || index === entries.length - 1) {
-      const label = el("text", { x: cx, y: height - pad.b + 14, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "middle" });
-      label.textContent = String(entry.date);
-      svg.appendChild(label);
-    }
   });
-  return svg;
+  const tickIndices = [];
+  if (entries.length === 1) {
+    tickIndices.push(0);
+  } else if (entries.length > 1) {
+    const minLabelGap = 56;
+    const maxTicks = Math.max(2, Math.floor(plotWidth / minLabelGap) + 1);
+    const stride = Math.max(1, Math.ceil((entries.length - 1) / (maxTicks - 1)));
+    const lastIdx = entries.length - 1;
+    const lastCx = pad.l + slot * lastIdx + slot / 2;
+    for (let i = 0; i < lastIdx; i += stride) {
+      const cx = pad.l + slot * i + slot / 2;
+      if (i > 0 && lastCx - cx < minLabelGap * 0.85) break;
+      tickIndices.push(i);
+    }
+    tickIndices.push(lastIdx);
+  }
+  for (const index of tickIndices) {
+    const cx = pad.l + slot * index + slot / 2;
+    const isFirst = index === 0;
+    const isLast = index === entries.length - 1;
+    const tx = isFirst ? pad.l : isLast ? width - pad.r : cx;
+    const anchor = isFirst ? "start" : isLast ? "end" : "middle";
+    const label = el("text", { x: tx, y: height - pad.b + 15, "font-size": 10, fill: "var(--ink-3)", "text-anchor": anchor });
+    label.textContent = formatShortDate(entries[index].date);
+    svg.appendChild(label);
+  }
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
 // 周内 × 小时 活动热图
@@ -624,7 +908,8 @@ export function heatmapChart({ matrix, width = 960, height = 232, ariaLabel = t(
   const cellW = (width - pad.l - pad.r) / cols;
   const cellH = (height - pad.t - pad.b) / rows;
   const weekdays = [t("web.charts.heatmapChart.c430f4c12"), t("web.charts.heatmapChart.d1378a68e"), t("web.charts.heatmapChart.296116896"), t("web.charts.heatmapChart.e9d3b01a5"), t("web.charts.heatmapChart.572388f3b"), t("web.charts.heatmapChart.f9aa11dbb"), t("web.charts.heatmapChart.ee239f394")];
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
+  const items = [];
   for (let row = 0; row < rows; row++) {
     const label = el("text", { x: pad.l - 6, y: pad.t + cellH * row + cellH / 2 + 3, "font-size": 10, fill: "var(--ink-3)", "text-anchor": "end" });
     label.textContent = weekdays[row] || "";
@@ -644,7 +929,8 @@ export function heatmapChart({ matrix, width = 960, height = 232, ariaLabel = t(
         x: cellX, y: cellY, width: cellWidth, height: cellHeight,
         fill: "var(--m-steps)", opacity: opacity.toFixed(2), rx: 1.5,
       });
-      withTitle(rect, t("web.charts.heatmapChart.e488cfb06", {p1: weekdays[row], p2: String(col).padStart(2, "0"), value: value}));
+      const text = t("web.charts.heatmapChart.e488cfb06", {p1: weekdays[row], p2: String(col).padStart(2, "0"), value: value});
+      items.push({ el: rect, cx: cellX + cellWidth / 2, cy: cellY + cellHeight / 2, row, col, text });
       svg.appendChild(rect);
     }
   }
@@ -658,7 +944,7 @@ export function heatmapChart({ matrix, width = 960, height = 232, ariaLabel = t(
     label.textContent = t("web.charts.heatmapChart.da5fc9dcf", {p1: String(col).padStart(2, "0")});
     svg.appendChild(label);
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, is2D: true, roleItem: "gridcell" });
 }
 
 // 迷你趋势线（行内 sparkline）
@@ -701,7 +987,7 @@ export function hrDayChart({ points, resting = null, workouts = [], color = "var
   const x = (frac) => pad.l + frac * (width - pad.l - pad.r);
   const y = (value) => height - pad.b - ((value - min) / (max - min)) * (height - pad.t - pad.b);
 
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
   const rawSpan = Math.max(max - min, 1) / 3;
   const mag = 10 ** Math.floor(Math.log10(rawSpan));
   const norm = rawSpan / mag;
@@ -722,14 +1008,19 @@ export function hrDayChart({ points, resting = null, workouts = [], color = "var
   if (resting !== null && resting !== undefined) {
     svg.appendChild(el("line", { x1: pad.l, x2: width - pad.r, y1: y(resting), y2: y(resting), stroke: "var(--ink-3)", "stroke-dasharray": "4 4", "stroke-width": 1 }));
   }
+  const guideLine = createGuideLine(pad.t, height - pad.b);
+  svg.appendChild(guideLine);
   const valid = points.map((point, index) => (point.value !== null && point.value !== undefined ? index : -1)).filter((index) => index >= 0);
   svg.appendChild(el("polyline", {
     points: valid.map((index) => `${x(toFrac(points[index].time))},${y(points[index].value)}`).join(" "),
     fill: "none", stroke: color, "stroke-width": 1.6, "stroke-linejoin": "round", "stroke-linecap": "round",
   }));
+  const items = [];
   valid.forEach((index) => {
-    const dot = el("circle", { cx: x(toFrac(points[index].time)), cy: y(points[index].value), r: 1.6, fill: color, opacity: 0.5 });
-    withTitle(dot, `${points[index].time} · ${points[index].value} bpm`);
+    const cx = x(toFrac(points[index].time));
+    const cy = y(points[index].value);
+    const dot = el("circle", { cx, cy, r: 1.6, fill: color, opacity: 0.5 });
+    items.push({ el: dot, cx, cy, text: `${points[index].time} · ${points[index].value} bpm` });
     svg.appendChild(dot);
   });
   for (const hour of [0, 6, 12, 18, 24]) {
@@ -738,7 +1029,7 @@ export function hrDayChart({ points, resting = null, workouts = [], color = "var
     label.textContent = t("web.charts.hrDayChart.efa48d32e", {hour: hour});
     svg.appendChild(label);
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }
 
 // 日活动节律：每小时平均步数柱 + 24 小时余弦拟合曲线
@@ -756,7 +1047,7 @@ export function cosinorChart({
   const pad = { l: 38, r: 8, t: 12, b: 24 };
   const x = (hour) => pad.l + (hour / 24) * (width - pad.l - pad.r);
   const y = (value) => height - pad.b - (value / max) * (height - pad.t - pad.b);
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart" });
 
   for (const fraction of [0, 0.5, 1]) {
     const levelValue = max * fraction;
@@ -766,12 +1057,16 @@ export function cosinorChart({
     label.textContent = String(Math.round(levelValue));
     svg.appendChild(label);
   }
+  const guideLine = createGuideLine(pad.t, height - pad.b);
+  svg.appendChild(guideLine);
   const slot = (width - pad.l - pad.r) / 24;
+  const items = [];
   hourly.forEach((value, hour) => {
     if (value === null || value === undefined) return;
     const barWidth = Math.min(slot * 0.55, 22);
+    const bx = x(hour) + slot / 2 - barWidth / 2;
     const rect = el("rect", {
-      x: x(hour) + slot / 2 - barWidth / 2,
+      x: bx,
       y: y(value),
       width: barWidth,
       height: Math.max(1, height - pad.b - y(value)),
@@ -779,7 +1074,8 @@ export function cosinorChart({
       opacity: 0.35,
       rx: 1,
     });
-    withTitle(rect, t("web.charts.cosinorChart.30a40051c", {p1: String(hour).padStart(2, "0"), value: value}));
+    const text = t("web.charts.cosinorChart.30a40051c", {p1: String(hour).padStart(2, "0"), value: value});
+    items.push({ el: rect, cx: bx + barWidth / 2, text });
     svg.appendChild(rect);
   });
   if (cosinor && cosinor.mesor !== null && cosinor.amplitude !== null && cosinor.acrophase_hour !== null) {
@@ -800,5 +1096,5 @@ export function cosinorChart({
     label.textContent = t("web.charts.cosinorChart.efa48d32e", {hour: hour});
     svg.appendChild(label);
   }
-  return svg;
+  return wrapInteractiveChart({ svg, ariaLabel, items, width, height, guideLine });
 }

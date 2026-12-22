@@ -414,15 +414,24 @@ table.data.weekly td:nth-child(3) { width: 132px; }
 .strips { display: grid; gap: 4px; }
 .strip { display: flex; align-items: center; gap: 8px; }
 .strip-label { width: 32px; font-size: 12px; color: var(--ink-3); }
-.strip-cells { display: flex; gap: 2px; flex: 1; flex-wrap: nowrap; overflow: hidden; }
-.strip-cell { flex: 1 1 0; height: 16px; background: var(--rule-soft); border-radius: 1px; min-width: 3px; }
+.strip-cells { display: flex; gap: 3px; flex: 1; flex-wrap: nowrap; overflow: visible; padding: 3px 2px; touch-action: pan-y; }
+.strip-cell {
+  appearance: none; -webkit-appearance: none; border: 0; padding: 0; margin: 0;
+  flex: 1 1 0; height: 18px; background: var(--rule-soft); border-radius: 2px; min-width: 3px;
+  cursor: pointer; position: relative;
+}
+.strip-cell::before { content: ""; position: absolute; inset: -4px -1px; }
 .strip-cell.partial { background: color-mix(in srgb, var(--ok) 35%, var(--rule-soft)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 45%, transparent); }
 .strip-cell.done { background: var(--ok); }
+.strip-cell.is-active,
+.strip-cell:focus-visible { outline: 1.75px solid var(--ink); outline-offset: 2px; z-index: 1; }
 .strip-legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--ink-3); }
 .strip-legend .sw { width: 9px; height: 9px; display: inline-block; background: var(--rule-soft); border-radius: 1px; margin-right: 4px; }
 .strip-legend .sw.done { background: var(--ok); }
 .strip-legend .sw.partial { background: color-mix(in srgb, var(--ok) 35%, var(--rule-soft)); }
 .strip-legend .dates { margin-left: auto; font-family: var(--font-mono); }
+.strip-readout { margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink); font-weight: 500; min-height: 18px; }
+.strip-readout.is-idle { color: var(--ink-3); font-weight: 400; }
 
 /* ---------- 趋势 ---------- */
 .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px 36px; }
@@ -517,7 +526,22 @@ table.data.weekly td:nth-child(3) { width: 132px; }
 }
 
 /* ---------- 图表 ---------- */
-.chart { width: 100%; height: auto; display: block; }
+.chart-frame { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.chart-readout {
+  min-height: 28px; padding: 5px 10px;
+  font-size: 12px; line-height: 1.4; color: var(--ink);
+  background: var(--panel-soft); border-left: 2px solid var(--ink); border-radius: 0 3px 3px 0;
+  display: flex; align-items: center; overflow-wrap: anywhere;
+}
+.chart-readout.is-idle { color: var(--ink-3); border-left-color: var(--rule); }
+.chart-frame:focus-within .chart-readout { border-left-color: var(--ink); color: var(--ink); }
+.chart { width: 100%; height: auto; display: block; touch-action: pan-y; user-select: none; }
+.chart-guide { stroke: var(--ink); stroke-opacity: 0.35; stroke-width: 1; pointer-events: none; }
+.chart [data-chart-item] { cursor: pointer; outline: none; }
+.chart [data-chart-item][data-active="true"],
+.chart [data-chart-item]:focus-visible { stroke: var(--ink); stroke-width: 1.6; opacity: 1 !important; outline: none; }
+.chart circle[data-chart-item][data-active="true"],
+.chart circle[data-chart-item]:focus-visible { stroke: var(--ink); stroke-width: 1.75; paint-order: stroke; }
 /* 因为 Cindy 的判据是"右侧空白 ≤ 行的 1/4"，单图拉满才不违反 */
 @media (min-width: 1024px) {
   .chart-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 32px; }

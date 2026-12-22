@@ -495,3 +495,158 @@ const getState = () => vm.runInContext('state', sandbox);
 """
     result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_chart_scales_inline_readouts_roving_tabindex_and_strip_buttons():
+    script = r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+const make = (tag = 'div') => {
+  const attrs = {};
+  const listeners = new Map();
+  let text = '';
+  return {
+    tag, tagName: tag.toUpperCase(), attrs, children: [], hidden: false, focused: false,
+    setAttribute(k, v) { attrs[k] = String(v); if (k === 'class') this.className = String(v); },
+    getAttribute(k) { return attrs[k]; },
+    appendChild(c) { this.children.push(c); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      event.preventDefault = event.preventDefault || (() => {});
+      for (const fn of listeners.get(type) || []) fn(event);
+    },
+    focus() { this.focused = true; this.dispatch('focus', {}); },
+    get firstChild() { return this.children[0] || null; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+    get textContent() { return text + this.children.map(c => c.textContent).join(''); },
+    set textContent(v) { text = String(v); this.children = []; },
+  };
+};
+const descendants = (el) => [el, ...el.children.flatMap(descendants)];
+const document = {
+  createElement: make,
+  createElementNS(_ns, tag) { return make(tag); },
+  createTextNode(t) { const n = make('#text'); n.textContent = t; return n; },
+};
+let narrowMatches = true;
+const sandbox = {
+  document, URL, URLSearchParams,
+  location: { search: '?lang=en', href: 'http://127.0.0.1/?lang=en' },
+  navigator: { language: 'en' },
+  window: {
+    matchMedia: () => ({ get matches() { return narrowMatches; } }),
+    addEventListener() {},
+  },
+};
+vm.createContext(sandbox);
+for (const file of ['i18n-messages.js', 'i18n.js', 'format.js', 'charts.js', 'dashboard-dom.js']) {
+  vm.runInContext(
+    fs.readFileSync('health_by/web/js/' + file, 'utf8')
+      .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+      .replace(/^export \{ duration as minutes \} from .*;$/gm, 'const minutes = duration;')
+      .replace(/^export /gm, ''),
+    sandbox
+  );
+}
+
+// 1. sleepTimingChart on mobile (360px): compact MM-DD labels, <= 6 ticks, inward edge anchors, zero <title>
+const sleepEntries = Array.from({ length: 28 }, (_, i) => {
+  const day = String(i + 1).padStart(2, '0');
+  return { date: `2026-12-${day}`, bed: 23 + (i % 2) * 0.5, wake: 30.5 };
+});
+const sleepFrame = sandbox.sleepTimingChart({ entries: sleepEntries });
+const sleepAll = descendants(sleepFrame);
+assert.equal(sleepAll.filter(n => n.tag === 'title').length, 0);
+const sleepSvg = sleepAll.find(n => n.tag === 'svg');
+assert.equal(sleepSvg.getAttribute('role'), 'group');
+const sleepReadout = sleepAll.find(n => n.getAttribute('aria-live') === 'polite');
+assert(sleepReadout, 'sleepTimingChart must have aria-live=polite readout');
+const xLabels = sleepAll.filter(n => n.tag === 'text' && /^\d{2}-\d{2}$/.test(n.textContent));
+assert(xLabels.length >= 4 && xLabels.length <= 6, `expected 4-6 mobile ticks, got ${xLabels.length}`);
+assert.equal(xLabels[0].getAttribute('text-anchor'), 'start');
+assert.equal(xLabels[xLabels.length - 1].getAttribute('text-anchor'), 'end');
+const sleepItems = sleepAll.filter(n => n.getAttribute('data-chart-item') === 'true');
+assert.equal(sleepItems.filter(n => n.getAttribute('tabindex') === '0').length, 1);
+sleepItems[0].focus();
+assert.equal(sleepItems[0].getAttribute('data-active'), 'true');
+assert(sleepReadout.textContent.includes('2026-12-01'));
+sleepItems[0].dispatch('keydown', { key: 'ArrowRight' });
+assert.equal(sleepItems[1].getAttribute('tabindex'), '0');
+assert.equal(sleepItems[0].getAttribute('tabindex'), '-1');
+assert(sleepReadout.textContent.includes('2026-12-02'));
+sleepItems[1].dispatch('keydown', { key: 'End' });
+assert.equal(sleepItems[27].getAttribute('tabindex'), '0');
+assert(sleepReadout.textContent.includes('2026-12-28'));
+
+// 2. barChart on desktop: top padding prevents top tick clipping (y >= 10)
+narrowMatches = false;
+const barFrame = sandbox.barChart({
+  points: [{ label: 'Mon', value: 8000 }, { label: 'Tue', value: 9500 }],
+  width: 960, height: 150, axisLabels: true, yAxis: true,
+});
+const barAll = descendants(barFrame);
+const barSvg = barAll.find(n => n.tag === 'svg');
+assert.equal(barSvg.getAttribute('viewBox'), '0 0 960 150');
+const yTicks = barAll.filter(n => n.tag === 'text' && n.getAttribute('text-anchor') === 'end');
+assert(yTicks.length >= 2);
+const minTickY = Math.min(...yTicks.map(t => Number(t.getAttribute('y'))));
+assert(minTickY >= 10, `expected top tick y >= 10, got ${minTickY}`);
+
+// 3. lineChart: renders numeric Y-axis ticks and start/middle/end X-axis date labels
+const lineFrame = sandbox.lineChart({
+  points: [
+    { date: '2026-06-01', label: '06-01', value: 70.0 },
+    { date: '2026-06-05', label: '06-05', value: 70.4 },
+    { date: '2026-06-10', label: '06-10', value: 69.8 },
+  ],
+  width: 960, height: 140, unit: ' kg', yFormat: v => `${v.toFixed(1)} kg`,
+});
+const lineAll = descendants(lineFrame);
+assert(lineAll.some(n => n.tag === 'text' && n.textContent.includes('kg')));
+assert(lineAll.some(n => n.tag === 'text' && n.textContent === '06-01'));
+assert(lineAll.some(n => n.tag === 'text' && n.textContent === '06-10'));
+
+// 4. heatmapChart: supports 2D ArrowDown / ArrowUp / ArrowRight keyboard navigation
+const matrix = Array.from({ length: 7 }, (_, r) => Array.from({ length: 24 }, (_, c) => (r + 1) * 100 + c));
+const heatFrame = sandbox.heatmapChart({ matrix });
+const heatAll = descendants(heatFrame);
+const heatItems = heatAll.filter(n => n.getAttribute('data-chart-item') === 'true');
+const heatReadout = heatAll.find(n => n.getAttribute('aria-live') === 'polite');
+assert.equal(heatItems.filter(n => n.getAttribute('tabindex') === '0').length, 1);
+heatItems[0].focus();
+heatItems[0].dispatch('keydown', { key: 'ArrowDown' });
+assert.equal(heatItems[24].getAttribute('tabindex'), '0');
+assert(heatReadout.textContent.includes('Tue'));
+
+// 5. sparkline remains non-interactive and aria-hidden="true"
+const spark = sandbox.sparkline({ values: [1, 2, 3, 4] });
+assert.equal(spark.tag, 'svg');
+assert.equal(spark.getAttribute('aria-hidden'), 'true');
+assert.equal(descendants(spark).filter(n => n.getAttribute('tabindex') !== undefined).length, 0);
+
+// 6. stripFor renders roving-tabindex <button type="button"> cells and updates inline readout
+const stripHost = sandbox.stripFor('', [
+  { date: '2026-12-01', sleep_ratio: 1.05 },
+  { date: '2026-12-02', sleep_ratio: 0.90 },
+  { date: '2026-12-03', sleep_ratio: 0.60 },
+], 'sleep_ratio', '8 h');
+const stripAll = descendants(stripHost);
+const stripBtns = stripAll.filter(n => n.tag === 'button');
+assert.equal(stripBtns.length, 3);
+assert.equal(stripBtns.filter(b => b.getAttribute('type') === 'button').length, 3);
+assert.equal(stripBtns.filter(b => b.getAttribute('tabindex') === '0').length, 1);
+const stripReadout = stripAll.find(n => n.getAttribute('aria-live') === 'polite');
+stripBtns[0].focus();
+assert(stripReadout.textContent.includes('2026-12-01'));
+assert(stripReadout.textContent.includes('105%'));
+stripBtns[0].dispatch('keydown', { key: 'ArrowRight' });
+assert.equal(stripBtns[1].getAttribute('tabindex'), '0');
+assert.equal(stripBtns[0].getAttribute('tabindex'), '-1');
+assert(stripReadout.textContent.includes('2026-12-02'));
+assert(stripReadout.textContent.includes('90%'));
+"""
+    result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
