@@ -137,16 +137,57 @@ function openPopover(panel, trigger, options = {}) {
   return true;
 }
 
-function syncSelectWrapper(selectEl, wrapper, labelEl) {
+let selectIdCounter = 0;
+
+function findExplicitLabel(selectEl) {
+  const id = selectEl?.id;
+  if (!id || typeof document.querySelector !== "function") return null;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(id)
+    : id.replace(/["\\]/g, "\\$&");
+  return document.querySelector(`label[for="${escaped}"]`);
+}
+
+function resolveSelectControlLabel(selectEl, parentLabel, explicitLabel, wrapper) {
+  const ariaLabel = selectEl.getAttribute?.("aria-label");
+  if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+  if (explicitLabel && explicitLabel !== parentLabel) {
+    const text = (explicitLabel.textContent || "").trim();
+    if (text) return text;
+  }
+  if (parentLabel && parentLabel.childNodes) {
+    const parts = [];
+    for (const child of parentLabel.childNodes) {
+      if (child === wrapper || child === selectEl) continue;
+      const text = (child.textContent || "").trim();
+      if (text) parts.push(text);
+    }
+    if (parts.length) return parts.join(" ");
+  }
+  return "";
+}
+
+function syncSelectWrapper(selectEl, wrapper, trigger, prefixEl, labelEl, parentLabel, explicitLabel) {
   wrapper.hidden = Boolean(selectEl.hidden);
   const selected = selectEl.options?.[selectEl.selectedIndex] || selectEl.options?.[0];
+  const selectedText = selected ? String(selected.textContent || "").trim() : "";
   labelEl.textContent = selected ? selected.textContent : "";
+
+  const controlLabel = resolveSelectControlLabel(selectEl, parentLabel, explicitLabel, wrapper);
+  if (controlLabel) {
+    prefixEl.textContent = selectedText ? `${controlLabel}${t("separator.colon")}` : controlLabel;
+    trigger.setAttribute("aria-labelledby", selectedText ? `${prefixEl.id} ${labelEl.id}` : prefixEl.id);
+  } else {
+    prefixEl.textContent = "";
+    trigger.removeAttribute("aria-labelledby");
+  }
 }
 
 export function enhanceSelect(selectEl, { variant = "field" } = {}) {
   if (!selectEl || selectEl.dataset?.uiEnhanced === "1") return null;
   if (selectEl.dataset) selectEl.dataset.uiEnhanced = "1";
 
+  const uid = ++selectIdCounter;
   const wrapper = document.createElement("div");
   const variantClass = variant === "chip" ? "ui-select--chip" : "ui-select--field";
   wrapper.className = `ui-select ${variantClass}`;
@@ -156,17 +197,21 @@ export function enhanceSelect(selectEl, { variant = "field" } = {}) {
   trigger.className = "ui-select-trigger";
   trigger.setAttribute("aria-haspopup", "listbox");
   trigger.setAttribute("aria-expanded", "false");
-  const ariaLabel = selectEl.getAttribute("aria-label");
-  if (ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
-  if (selectEl.hasAttribute("data-theme-select")) trigger.setAttribute("data-ui-select", "theme");
-  else if (selectEl.hasAttribute("data-language-select")) trigger.setAttribute("data-ui-select", "language");
+  if (selectEl.hasAttribute?.("data-theme-select")) trigger.setAttribute("data-ui-select", "theme");
+  else if (selectEl.hasAttribute?.("data-language-select")) trigger.setAttribute("data-ui-select", "language");
   else if (selectEl.id) trigger.setAttribute("data-ui-select", selectEl.id);
 
   const existingIcon = selectEl.parentElement?.querySelector?.(".select-chip-icon");
   if (existingIcon) trigger.appendChild(existingIcon);
 
+  const prefixEl = document.createElement("span");
+  prefixEl.className = "sr-only ui-select-prefix";
+  prefixEl.id = `ui-select-prefix-${uid}`;
+  trigger.appendChild(prefixEl);
+
   const labelEl = document.createElement("span");
   labelEl.className = "ui-select-label";
+  labelEl.id = `ui-select-label-${uid}`;
   trigger.appendChild(labelEl);
   trigger.appendChild(chevronIcon());
   wrapper.appendChild(trigger);
@@ -176,26 +221,31 @@ export function enhanceSelect(selectEl, { variant = "field" } = {}) {
   selectEl.setAttribute("aria-hidden", "true");
   selectEl.insertAdjacentElement("beforebegin", wrapper);
 
-  const parentLabel = selectEl.closest?.("label");
-  if (parentLabel && !parentLabel.dataset.uiSelectLabelBound) {
-    parentLabel.dataset.uiSelectLabelBound = "1";
-    parentLabel.addEventListener("click", (event) => {
-      if (wrapper.contains(event.target)) return;
+  const parentLabel = selectEl.closest?.("label") || null;
+  const explicitLabel = findExplicitLabel(selectEl);
+  const bindLabel = (labelNode) => {
+    if (!labelNode || labelNode.dataset?.uiSelectLabelBound) return;
+    if (labelNode.dataset) labelNode.dataset.uiSelectLabelBound = "1";
+    labelNode.addEventListener("click", (event) => {
+      if (wrapper.contains?.(event.target)) return;
       event.preventDefault();
       trigger.focus();
       openSelectMenu();
     });
-  }
+  };
+  bindLabel(parentLabel);
+  if (explicitLabel && explicitLabel !== parentLabel) bindLabel(explicitLabel);
 
   function sync() {
-    syncSelectWrapper(selectEl, wrapper, labelEl);
+    syncSelectWrapper(selectEl, wrapper, trigger, prefixEl, labelEl, parentLabel, explicitLabel);
   }
 
   function openSelectMenu(focusOffset = 0) {
     const menu = document.createElement("div");
     menu.className = "ui-select-menu";
     menu.setAttribute("role", "listbox");
-    if (ariaLabel) menu.setAttribute("aria-label", ariaLabel);
+    const menuLabel = resolveSelectControlLabel(selectEl, parentLabel, explicitLabel, wrapper);
+    if (menuLabel) menu.setAttribute("aria-label", menuLabel);
 
     const options = [...(selectEl.options || [])];
     const buttons = [];
@@ -284,7 +334,7 @@ export function enhanceSelect(selectEl, { variant = "field" } = {}) {
     const observer = new MutationObserver(sync);
     observer.observe(selectEl, {
       attributes: true,
-      attributeFilter: ["hidden"],
+      attributeFilter: ["hidden", "aria-label"],
       childList: true,
       subtree: true,
       characterData: true,

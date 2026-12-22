@@ -24,10 +24,7 @@ export function renderToday(day, insights, goals, analysis) {
   const items = [];
   const addRow = (item) => {
     if (!item || !item.value) return;
-    items.push({
-      aria: item.label ? `${item.label}${t("separator.colon")}${item.sentence}` : undefined,
-      ...item,
-    });
+    items.push(item);
   };
 
   const sleepMode = metricDisplay("sleep_minutes", day.sleep?.total_minutes);

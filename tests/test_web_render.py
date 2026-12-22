@@ -495,3 +495,149 @@ const getState = () => vm.runInContext('state', sandbox);
 """
     result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_enhance_select_and_today_card_preserve_visible_label_in_accessible_name():
+    script = r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+
+for (const lang of ['en', 'zh']) {
+  const byId = new Map();
+  const explicitLabels = new Map();
+  const make = (tag = 'div') => {
+    const attrs = {};
+    const listeners = {};
+    let text = '';
+    const el = {
+      tag, attrs, children: [], dataset: {}, hidden: false,
+      classList: { add() {} },
+      set id(v) { attrs.id = v; byId.set(v, el); },
+      get id() { return attrs.id || ''; },
+      setAttribute(k, v) { attrs[k] = String(v); if (k === 'id') byId.set(String(v), el); },
+      getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+      hasAttribute(k) { return Object.hasOwn(attrs, k); },
+      removeAttribute(k) { delete attrs[k]; },
+      appendChild(c) { c.parentElement = el; this.children.push(c); return c; },
+      insertAdjacentElement() {},
+      addEventListener(evt, fn) { (listeners[evt] ||= []).push(fn); },
+      dispatchEvent(evt) { for (const fn of (listeners[evt.type] || [])) fn(evt); },
+      closest() { return null; },
+      contains(target) { return target === el || this.children.some(c => c.contains?.(target)); },
+      querySelector() { return null; },
+      get childNodes() { return this.children; },
+      get textContent() { return text + this.children.map(c => c.textContent).join(''); },
+      set textContent(v) { text = String(v); this.children = []; },
+    };
+    return el;
+  };
+  const document = {
+    createElement: make,
+    createElementNS(_ns, tag) { return make(tag); },
+    createTextNode(t) { const n = make('#text'); n.textContent = t; return n; },
+    querySelector(sel) {
+      const m = /^label\[for="(.+)"\]$/.exec(sel);
+      return m ? (explicitLabels.get(m[1]) || null) : null;
+    },
+    querySelectorAll: () => [],
+  };
+  const sandbox = {
+    document, URL, URLSearchParams, Event,
+    window: { addEventListener() {} },
+    location: { search: `?lang=${lang}`, href: `http://127.0.0.1/?lang=${lang}` },
+    navigator: { language: lang },
+  };
+  vm.createContext(sandbox);
+  for (const file of ['i18n-messages.js', 'i18n.js', 'format.js', 'ui-controls.js', 'dashboard-dom.js']) {
+    vm.runInContext(
+      fs.readFileSync('health_by/web/js/' + file, 'utf8')
+        .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+        .replace(/^export \{ duration as minutes \} from .*;$/gm, 'const minutes = duration;')
+        .replace(/^export /gm, ''),
+      sandbox
+    );
+  }
+
+  // 1. Chip select with aria-label on <select>
+  const themeSelect = make('select');
+  themeSelect.setAttribute('data-theme-select', '');
+  themeSelect.setAttribute('aria-label', lang === 'en' ? 'Theme' : '外观');
+  themeSelect.options = [
+    { value: 'light', textContent: lang === 'en' ? 'Light' : '浅色' },
+    { value: 'dark', textContent: lang === 'en' ? 'Dark' : '深色' },
+  ];
+  themeSelect.selectedIndex = 0;
+  const wrapper = sandbox.enhanceSelect(themeSelect, { variant: 'chip' });
+  const trigger = wrapper.children[0];
+  assert.equal(trigger.getAttribute('aria-label'), null);
+  const labelledIds = (trigger.getAttribute('aria-labelledby') || '').split(' ');
+  assert.equal(labelledIds.length, 2);
+  const expectedSep = lang === 'en' ? ': ' : '：';
+  assert.equal(byId.get(labelledIds[0]).textContent, (lang === 'en' ? 'Theme' : '外观') + expectedSep);
+  assert.equal(byId.get(labelledIds[1]).textContent, lang === 'en' ? 'Light' : '浅色');
+
+  // Updating selection updates visible text and keeps aria-labelledby synced
+  themeSelect.selectedIndex = 1;
+  themeSelect.dispatchEvent(new Event('change'));
+  assert.equal(byId.get(labelledIds[1]).textContent, lang === 'en' ? 'Dark' : '深色');
+
+  // 2. Field select with explicit <label for="..."> and no aria-label
+  const extLabel = make('label');
+  extLabel.textContent = lang === 'en' ? 'Sync interval' : '同步间隔';
+  explicitLabels.set('sync-interval', extLabel);
+  const syncSelect = make('select');
+  syncSelect.id = 'sync-interval';
+  syncSelect.options = [{ value: '60', textContent: lang === 'en' ? 'Hourly' : '每小时' }];
+  syncSelect.selectedIndex = 0;
+  const syncWrap = sandbox.enhanceSelect(syncSelect, { variant: 'field' });
+  const syncTrigger = syncWrap.children[0];
+  assert.equal(syncTrigger.getAttribute('aria-label'), null);
+  const syncIds = (syncTrigger.getAttribute('aria-labelledby') || '').split(' ');
+  assert.equal(byId.get(syncIds[0]).textContent, (lang === 'en' ? 'Sync interval' : '同步间隔') + expectedSep);
+  assert.equal(byId.get(syncIds[1]).textContent, lang === 'en' ? 'Hourly' : '每小时');
+
+  // 3. Empty select (e.g. ai-model-list before models load) omits trailing colon
+  const emptySelect = make('select');
+  emptySelect.id = 'ai-model-list';
+  emptySelect.setAttribute('aria-label', lang === 'en' ? 'Pick model' : '选择模型');
+  emptySelect.options = [];
+  emptySelect.selectedIndex = -1;
+  const emptyWrap = sandbox.enhanceSelect(emptySelect, { variant: 'field' });
+  const emptyTrigger = emptyWrap.children[0];
+  const emptyIds = (emptyTrigger.getAttribute('aria-labelledby') || '').split(' ');
+  assert.equal(emptyIds.length, 1);
+  assert.equal(byId.get(emptyIds[0]).textContent, lang === 'en' ? 'Pick model' : '选择模型');
+
+  // 4. Linked todayCard omits aria-label and hides middle-dot separators
+  const card = sandbox.todayCard({
+    label: lang === 'en' ? 'Body & training' : '身体与训练',
+    href: '#card-body',
+    value: '71.5',
+    unit: 'kg',
+    compare: 'Walk 30 min · Run 20 min',
+    sentence: 'Weight 71.5 kg',
+  });
+  assert.equal(card.tag, 'a');
+  assert.equal(card.getAttribute('aria-label'), null);
+  const descendants = (el) => [el, ...el.children.flatMap(descendants)];
+  const hiddenDots = descendants(card).filter(el => el.getAttribute('aria-hidden') === 'true' && el.textContent === '·');
+  assert.equal(hiddenDots.length, 1);
+  assert(card.textContent.includes('Walk 30 min · Run 20 min'));
+
+  // 5. Empty-value linked todayCard appends .sr-only sentence instead of aria-label
+  const emptyCard = sandbox.todayCard({
+    label: lang === 'en' ? 'Sleep' : '睡眠',
+    href: '#card-sleep',
+    value: '—',
+    unit: '',
+    compare: '',
+    sentence: lang === 'en' ? 'No sleep recorded last night' : '昨夜没有睡眠记录',
+  });
+  assert.equal(emptyCard.getAttribute('aria-label'), null);
+  const srContext = descendants(emptyCard).filter(el => el.className === 'sr-only');
+  assert.equal(srContext.length, 1);
+  assert(srContext[0].textContent.includes(lang === 'en' ? 'No sleep recorded last night' : '昨夜没有睡眠记录'));
+}
+"""
+    result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+

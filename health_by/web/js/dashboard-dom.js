@@ -219,19 +219,33 @@ export function metricBadge(key) {
   return key && metricDisplay(key, null).rolling ? h("span", {class: "tag metric-mode", text: t("web.dashboard.metricBadge.8f9021461")}) : null;
 }
 
+function cardNoteChildren(text) {
+  const parts = String(text).split(" · ");
+  if (parts.length === 1) return [text];
+  const children = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i > 0) {
+      children.push(" ", h("span", { "aria-hidden": "true", text: "·" }), " ");
+    }
+    children.push(parts[i]);
+  }
+  return children;
+}
+
 export function todayCard(item) {
   const attrs = { class: "today-cell today-card" };
-  if (item.href) {
-    attrs.href = item.href;
-    attrs["aria-label"] = item.aria || (item.label ? `${item.label}${t("separator.colon")}${item.sentence || item.value}` : undefined);
-  }
+  if (item.href) attrs.href = item.href;
+  const emptyContext = item.href && item.value === DASH && !item.compare && item.sentence
+    ? h("span", { class: "sr-only", text: ` ${item.sentence}` })
+    : null;
   return h(item.href ? "a" : "div", attrs, [
     h("div", { class: "today-card-label" }, [item.label, metricBadge(item.metric)]),
     h("div", { class: "today-card-value" }, [
       h("span", { class: "ring-value", text: item.value }),
       item.unit ? h("span", { class: "ring-unit", text: item.unit }) : null,
     ]),
-    item.compare ? h("div", { class: "today-card-note", text: item.compare }) : null,
+    item.compare ? h("div", { class: "today-card-note" }, cardNoteChildren(item.compare)) : null,
+    emptyContext,
   ]);
 }
 
