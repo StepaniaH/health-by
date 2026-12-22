@@ -246,3 +246,175 @@ def test_real_chromium_dashboard_and_settings(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_section_nav_scroll_fades_and_centering(tmp_path: Path):
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    data_dir = tmp_path / "nav-browser-data"
+    assert make_dev_data.build(data_dir, days=35) == 0
+
+    port = _free_port()
+    cfg = Config(data_dir=data_dir, host="127.0.0.1", port=port)
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    try:
+        _wait_ready(port)
+        base_url = f"http://127.0.0.1:{port}"
+        from contextlib import closing
+        from health_by import db as db_module, storage
+
+        with closing(db_module.connect(cfg.db_path)) as check_conn:
+            sleep_date = next(
+                d
+                for d in reversed(storage.available_dates(check_conn))
+                if (storage.get_day(check_conn, d) or {}).get("sleep")
+            )
+
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+
+            # Mobile 390x844 in both English and Chinese
+            for lang in ("en", "zh"):
+                context = browser.new_context(viewport={"width": 390, "height": 844})
+                page = context.new_page()
+                page_errors: list[str] = []
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+
+                page.goto(f"{base_url}/?date={sleep_date}&lang={lang}", wait_until="networkidle")
+                page.wait_for_selector("#card-today:not([hidden])", timeout=10_000)
+                page.wait_for_function("() => document.getElementById('section-nav').classList.contains('has-fade-right')")
+
+                initial = page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    return {
+                        overflow: nav.scrollWidth - nav.clientWidth,
+                        hasLeft: nav.classList.contains('has-fade-left'),
+                        hasRight: nav.classList.contains('has-fade-right'),
+                    };
+                }""")
+                assert initial["overflow"] > 2, f"Expected overflow in {lang}: {initial}"
+                assert not initial["hasLeft"]
+                assert initial["hasRight"]
+
+                # Scrolling past start shows left fade; scrolling to end removes right fade; scrolling back to 0 restores initial fades.
+                page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    nav.scrollLeft = Math.min(10, nav.scrollWidth - nav.clientWidth);
+                    nav.dispatchEvent(new Event('scroll'));
+                }""")
+                assert page.evaluate("() => document.getElementById('section-nav').classList.contains('has-fade-left')")
+
+                page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    nav.scrollLeft = nav.scrollWidth - nav.clientWidth;
+                    nav.dispatchEvent(new Event('scroll'));
+                }""")
+                end_state = page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    return {
+                        hasLeft: nav.classList.contains('has-fade-left'),
+                        hasRight: nav.classList.contains('has-fade-right'),
+                    };
+                }""")
+                assert end_state["hasLeft"] and not end_state["hasRight"]
+
+                page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    nav.scrollLeft = 0;
+                    nav.dispatchEvent(new Event('scroll'));
+                }""")
+                reset_state = page.evaluate("""() => {
+                    const nav = document.getElementById('section-nav');
+                    return {
+                        hasLeft: nav.classList.contains('has-fade-left'),
+                        hasRight: nav.classList.contains('has-fade-right'),
+                    };
+                }""")
+                assert not reset_state["hasLeft"] and reset_state["hasRight"]
+
+                # Scrolling page down to #card-body and #card-data updates #section-nav horizontal scroll so active link is visible.
+                for section_id in ("card-body", "card-data"):
+                    page.evaluate(
+                        """(id) => {
+                            const el = document.getElementById(id);
+                            window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 60, behavior: 'instant' });
+                        }""",
+                        section_id,
+                    )
+                    page.wait_for_function(
+                        """(id) => {
+                            const nav = document.getElementById('section-nav');
+                            const active = nav.querySelector('a.active');
+                            if (!active || active.getAttribute('href') !== '#' + id) return false;
+                            const nr = nav.getBoundingClientRect();
+                            const ar = active.getBoundingClientRect();
+                            return nav.scrollLeft > 0 && ar.left >= nr.left - 1 && ar.right <= nr.right + 1;
+                        }""",
+                        arg=section_id,
+                        timeout=5_000,
+                    )
+
+                # Clicking a section link scrolls to that section and keeps the clicked tab visible.
+                page.locator('#section-nav a[href="#card-today"]').click()
+                page.wait_for_function(
+                    """() => {
+                        const nav = document.getElementById('section-nav');
+                        const active = nav.querySelector('a.active');
+                        if (!active || active.getAttribute('href') !== '#card-today') return false;
+                        const nr = nav.getBoundingClientRect();
+                        const ar = active.getBoundingClientRect();
+                        return ar.left >= nr.left - 1 && ar.right <= nr.right + 1;
+                    }""",
+                    timeout=5_000,
+                )
+
+                assert not page_errors, f"Uncaught page errors ({lang}): {page_errors}"
+                context.close()
+
+            # Reduced motion: horizontal centering uses instant positioning without smooth animation.
+            rm_context = browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+            rm_page = rm_context.new_page()
+            rm_page.goto(f"{base_url}/?date={sleep_date}&lang=en", wait_until="networkidle")
+            rm_page.wait_for_selector("#card-today:not([hidden])", timeout=10_000)
+            rm_page.evaluate("""() => {
+                const nav = document.getElementById('section-nav');
+                window.__navScrollBehaviors = [];
+                const orig = nav.scrollTo.bind(nav);
+                nav.scrollTo = (opts) => {
+                    if (opts && typeof opts === 'object') window.__navScrollBehaviors.push(opts.behavior);
+                    return orig(opts);
+                };
+                const el = document.getElementById('card-data');
+                window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 60, behavior: 'instant' });
+            }""")
+            rm_page.wait_for_function("() => document.getElementById('section-nav').scrollLeft > 0", timeout=5_000)
+            behaviors = rm_page.evaluate("() => window.__navScrollBehaviors")
+            assert behaviors and all(b == "auto" for b in behaviors), f"Expected auto scroll behavior, got {behaviors}"
+            rm_context.close()
+
+            # Desktop viewport (>640px): zero horizontal overflow and no fades.
+            desk_context = browser.new_context(viewport={"width": 1280, "height": 800})
+            desk_page = desk_context.new_page()
+            desk_page.goto(f"{base_url}/?date={sleep_date}&lang=en", wait_until="networkidle")
+            desk_page.wait_for_selector("#card-today:not([hidden])", timeout=10_000)
+            desk_state = desk_page.evaluate("""() => {
+                const nav = document.getElementById('section-nav');
+                return {
+                    overflow: nav.scrollWidth - nav.clientWidth,
+                    hasLeft: nav.classList.contains('has-fade-left'),
+                    hasRight: nav.classList.contains('has-fade-right'),
+                };
+            }""")
+            assert desk_state["overflow"] <= 0
+            assert not desk_state["hasLeft"] and not desk_state["hasRight"]
+            desk_context.close()
+
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
