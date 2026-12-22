@@ -8,7 +8,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import httpx
 
@@ -98,6 +98,17 @@ class Engine:
         target = conn or self.conn
         return (self._clear_generation, storage.get_clear_generation(target))
 
+    @contextmanager
+    def _operation_conn(self, conn: sqlite3.Connection | None = None):
+        if conn is not None:
+            yield conn
+            return
+        if str(self.cfg.db_path) == ":memory:":
+            yield self.conn
+            return
+        with closing(db.connect(self.cfg.db_path)) as local_conn:
+            yield local_conn
+
     def clear_all(self, conn: sqlite3.Connection | None = None) -> None:
         """与在途后台同步协调清空数据库：递增代际、清理待执行队列与内存结果，阻止旧任务回写。"""
         with self._clear_lock:
@@ -110,7 +121,8 @@ class Engine:
                 self._outstanding = len(self._inflight)
             with self._progress_lock:
                 self.last_result = None
-            storage.delete_all_data(conn or self.conn)
+            with self._operation_conn(conn) as target:
+                storage.delete_all_data(target)
 
     def provider_name(self, conn: sqlite3.Connection | None = None) -> str:
         name = str(storage.get_setting(conn or self.conn, "provider", "google-health"))
@@ -134,10 +146,10 @@ class Engine:
     def save_credentials_for(self, name: str, credentials: dict, conn: sqlite3.Connection | None = None) -> None:
         storage.save_credentials_raw(conn or self.conn, name, self.secrets.encrypt_json(credentials))
 
-    def auth_status(self) -> dict:
-        name = self.provider_name()
+    def auth_status(self, conn: sqlite3.Connection | None = None) -> dict:
+        name = self.provider_name(conn)
         provider = get_provider(name)
-        credentials = self.credentials_for(name)
+        credentials = self.credentials_for(name, conn)
         status = provider.auth_status(credentials)
         return {
             "provider": name,
@@ -447,7 +459,8 @@ class Engine:
         """
         cleaned = [date for date in dict.fromkeys(dates) if date]
         with self._clear_lock:
-            enqueue_gen = self._current_clear_gen()
+            with self._operation_conn() as target:
+                enqueue_gen = self._current_clear_gen(target)
             with self._queue_lock:
                 added = 0
                 for date in cleaned:

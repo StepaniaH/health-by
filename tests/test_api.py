@@ -607,3 +607,138 @@ def test_partial_goals_merge_validation_sync_days_validation_and_clear_vs_inflig
     status_after = client.get("/api/v1/status").json()
     assert status_after["days_stored"] == 0
     assert status_after["sync"]["last_result"] is None
+
+
+def test_status_does_not_block_on_sync_waiting_for_clear_lock(synthetic_cfg, monkeypatch):
+    import threading
+
+    application = create_app(synthetic_cfg)
+    entered_sync = threading.Event()
+    original_start_background = application.state.engine.start_background
+
+    def wrapped_start_background(dates):
+        entered_sync.set()
+        return original_start_background(dates)
+
+    monkeypatch.setattr(application.state.engine, "start_background", wrapped_start_background)
+
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_clear_lock():
+        with application.state.engine._clear_lock:
+            lock_acquired.set()
+            release_lock.wait(timeout=5.0)
+
+    with TestClient(application) as api:
+        holder = threading.Thread(target=hold_clear_lock, daemon=True)
+        holder.start()
+        assert lock_acquired.wait(timeout=3.0)
+
+        sync_result: dict = {}
+
+        def fire_sync():
+            sync_result["response"] = api.post("/api/v1/sync", json={"date": DAY})
+
+        sync_thread = threading.Thread(target=fire_sync, daemon=True)
+        sync_thread.start()
+        assert entered_sync.wait(timeout=3.0)
+        # Allow sync_thread to reach the _clear_lock acquisition inside start_background.
+        time.sleep(0.05)
+        assert sync_thread.is_alive()
+
+        status_result: dict = {}
+
+        def poll_status():
+            status_result["response"] = api.get("/api/v1/status")
+
+        status_thread = threading.Thread(target=poll_status, daemon=True)
+        status_thread.start()
+        status_thread.join(timeout=3.0)
+
+        try:
+            assert not status_thread.is_alive(), "GET /api/v1/status blocked behind POST /api/v1/sync"
+            assert status_result["response"].status_code == 200
+            assert sync_thread.is_alive(), "POST /api/v1/sync should still be waiting on _clear_lock"
+        finally:
+            release_lock.set()
+            holder.join(timeout=3.0)
+            sync_thread.join(timeout=3.0)
+
+        assert sync_result["response"].status_code == 200
+        deadline = time.monotonic() + 10.0
+        while application.state.engine.is_running() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+def test_status_does_not_block_on_slow_coverage_cache_miss(synthetic_cfg, monkeypatch):
+    import importlib
+    import threading
+
+    api_mod = importlib.import_module("health_by.api.app")
+    original_raw_coverage = api_mod.raw_coverage
+    entered_coverage = threading.Event()
+    release_coverage = threading.Event()
+
+    def delayed_raw_coverage(conn):
+        entered_coverage.set()
+        release_coverage.wait(timeout=5.0)
+        return original_raw_coverage(conn)
+
+    monkeypatch.setattr(api_mod, "raw_coverage", delayed_raw_coverage)
+    application = create_app(synthetic_cfg)
+
+    with TestClient(application) as api:
+        cov_result: dict = {}
+
+        def fetch_coverage():
+            cov_result["response"] = api.get("/api/v1/coverage")
+
+        cov_thread = threading.Thread(target=fetch_coverage, daemon=True)
+        cov_thread.start()
+        assert entered_coverage.wait(timeout=3.0)
+
+        status_result: dict = {}
+
+        def poll_status():
+            status_result["response"] = api.get("/api/v1/status")
+
+        status_thread = threading.Thread(target=poll_status, daemon=True)
+        status_thread.start()
+        status_thread.join(timeout=3.0)
+
+        try:
+            assert not status_thread.is_alive(), "GET /api/v1/status blocked behind raw_coverage cache miss"
+            assert status_result["response"].status_code == 200
+            assert cov_thread.is_alive(), "GET /api/v1/coverage should still be waiting on delayed raw_coverage"
+        finally:
+            release_coverage.set()
+            cov_thread.join(timeout=3.0)
+
+        assert cov_result["response"].status_code == 200
+
+
+def test_lifespan_closes_pooled_read_connections(synthetic_cfg, monkeypatch):
+    import importlib
+    import sqlite3
+
+    api_mod = importlib.import_module("health_by.api.app")
+    original_connect_readonly = api_mod.connect_readonly
+    opened: list[sqlite3.Connection] = []
+
+    def tracking_connect_readonly(db_path):
+        c = original_connect_readonly(db_path)
+        opened.append(c)
+        return c
+
+    monkeypatch.setattr(api_mod, "connect_readonly", tracking_connect_readonly)
+    application = create_app(synthetic_cfg)
+    with TestClient(application) as api:
+        assert api.get("/api/v1/status").status_code == 200
+        assert api.get("/api/v1/dates").status_code == 200
+        assert api.get("/api/v1/coverage").status_code == 200
+    assert opened, "Expected at least one pooled read-only connection to be opened"
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+

@@ -59,8 +59,7 @@ def sync(request: Request, payload: dict | None = None) -> dict:
         dates = [iso_today()]
     if len(dates) > SYNC_MAX_DAYS:
         raise HTTPException(status_code=400, detail=t("server.api.app.sync.00b5cfc7d", SYNC_MAX_DAYS=SYNC_MAX_DAYS))
-    with request.app.state.conn_lock:
-        job = engine.start_background(dates)
+    job = engine.start_background(dates)
     return {
         "started": True,
         "dates": dates,
@@ -77,7 +76,5 @@ def sync_status(request: Request) -> dict:
 
 @router.get("/api/v1/sync/runs")
 def sync_runs(request: Request, limit: int = 10) -> dict:
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         return {"runs": storage.list_sync_runs(conn, limit=max(1, min(50, limit)))}
