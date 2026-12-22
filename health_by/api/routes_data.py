@@ -27,13 +27,11 @@ def health() -> dict:
 @router.get("/api/v1/status")
 def status(request: Request) -> dict:
     cfg = request.app.state.cfg
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
     engine = request.app.state.engine
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         settings = storage.load_settings(conn)
         last_run = next(iter(storage.list_sync_runs(conn, limit=1)), None)
-        provider_status = engine.auth_status()
+        provider_status = engine.auth_status(conn)
         days_stored = storage.count_days(conn)
         latest_date = storage.latest_day_date(conn)
     return {
@@ -57,19 +55,17 @@ def coverage(request: Request) -> dict:
 
 @router.get("/api/v1/summary")
 def summary(request: Request, date: str | None = None) -> dict:
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
     coverage_snapshot = request.app.state.coverage_snapshot
     analysis_days = max(SUMMARY_TREND_DAYS, metrics.BASELINE_WINDOW_DAYS + 8)
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         selected = _validate_date(date) if date else (storage.latest_day_date(conn) or iso_today())
         day = storage.get_day(conn, selected)
         if day is None:
             raise HTTPException(status_code=404, detail=t("server.api.app.summary.88f07f765", selected=selected))
-        cov = coverage_snapshot()
         settings = storage.load_settings(conn)
         analysis_trends = storage.get_trends(conn, selected, analysis_days)
         history = storage.get_day_window(conn, selected, reliability.WINDOW_DAYS)
+    cov = coverage_snapshot()
     day = _derive_activity(day)
     day = {**day, "coverage": {**(day.get("coverage") or {}), **cov}}
     trend_start = shift_iso(selected, -(SUMMARY_TREND_DAYS - 1))
@@ -99,18 +95,14 @@ def summary(request: Request, date: str | None = None) -> dict:
 
 @router.get("/api/v1/dates")
 def dates(request: Request) -> dict:
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         return {"dates": storage.available_dates(conn), "today": iso_today()}
 
 
 @router.get("/api/v1/insights")
 def insights(request: Request, date: str | None = None, days: int = 30, include_hidden: int = 0) -> dict:
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
     window = max(7, min(90, days))
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         selected = _validate_date(date) if date else (storage.latest_day_date(conn) or iso_today())
         history = storage.get_day_window(conn, selected, window + metrics.BASELINE_WINDOW_DAYS + 7)
         settings = storage.load_settings(conn)
@@ -152,12 +144,10 @@ def clear_data(request: Request, payload: dict | None = None) -> dict:
     body = payload or {}
     if body.get("confirm") != CONFIRM_TOKEN:
         raise HTTPException(status_code=400, detail=t("server.api.app.clear_data.7299410f8"))
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
     engine = getattr(request.app.state, "engine", None)
-    with conn_lock:
-        if engine is not None:
-            engine.clear_all(conn)
-        else:
-            storage.delete_all_data(conn)
+    if engine is not None:
+        engine.clear_all()
+    else:
+        with request.app.state.conn_lock:
+            storage.delete_all_data(request.app.state.conn)
     return {"ok": True}

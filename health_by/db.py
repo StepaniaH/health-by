@@ -190,6 +190,14 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def connect_readonly(db_path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
 def _split_sql_statements(sql: str) -> list[str]:
     """将多条 SQL 语句拆分为单条可执行语句，避免 executescript 隐式提交破坏事务原子性。"""
     statements: list[str] = []

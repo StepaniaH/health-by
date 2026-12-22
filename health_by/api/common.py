@@ -51,14 +51,12 @@ def _derive_activity(day: dict) -> dict:
 
 
 def build_settings_payload(request: Request) -> dict:
-    conn = request.app.state.conn
-    conn_lock = request.app.state.conn_lock
     engine = request.app.state.engine
     ai_service = request.app.state.ai
     default_redirect_uri = request.app.state.default_redirect_uri
-    with conn_lock:
+    with request.app.state.read_conn() as conn:
         settings = storage.load_settings(conn)
-        credentials = engine.credentials_for("google-health") or {}
+        credentials = engine.credentials_for("google-health", conn) or {}
         provider = get_provider("google-health")
         auth = provider.auth_status(credentials)
         ai_public = ai_service.public_settings(conn)
