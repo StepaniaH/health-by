@@ -19,7 +19,6 @@ from .common import (
     WEEKDAY_WORKDAYS,
     WHO_VIGOROUS_MULTIPLIER,
     _bounded,
-    _dense_window,
     _ratio,
     _sleep_bed_wake,
     _to_float,
@@ -107,18 +106,47 @@ def _weekday_summary(weekday_rows: list[dict]) -> dict[str, Any]:
     }
 
 
-def _band(series: list[dict], metric: str) -> list[dict]:
+def _band(
+    series: list[dict],
+    metric: str,
+    *,
+    include_dates: set[str] | None = None,
+) -> list[dict]:
     """7 个日历日的滚动均值 ± 1 标准差（样本不足处为 null）。"""
     out: list[dict] = []
-    for index, row in enumerate(series):
-        window = [v for v in _dense_window(series[: index + 1], metric, BAND_WINDOW_DAYS) if v is not None]
-        entry = {"date": row.get("date"), "value": row.get(metric), "mean": None, "lo": None, "hi": None}
-        if row.get(metric) is not None and len(window) >= BAND_MIN_SAMPLES:
-            center = mean(window)
-            spread = pstdev(window)
-            entry["mean"] = round(center, 2)
-            entry["lo"] = round(max(0.0, center - spread), 2)
-            entry["hi"] = round(center + spread, 2)
+    by_ordinal: dict[int, Any] = {}
+    for row in series:
+        raw_date = row.get("date")
+        value = row.get(metric)
+        ordinal: int | None = None
+        if raw_date:
+            try:
+                ordinal = date_type.fromisoformat(str(raw_date)).toordinal()
+            except (TypeError, ValueError):
+                ordinal = None
+            else:
+                by_ordinal[ordinal] = value
+        if include_dates is not None and raw_date not in include_dates:
+            continue
+        entry: dict[str, Any] = {
+            "date": raw_date,
+            "value": value,
+            "mean": None,
+            "lo": None,
+            "hi": None,
+        }
+        if value is not None and ordinal is not None:
+            window = [
+                v
+                for day_ord in range(ordinal - BAND_WINDOW_DAYS + 1, ordinal + 1)
+                if (v := by_ordinal.get(day_ord)) is not None
+            ]
+            if len(window) >= BAND_MIN_SAMPLES:
+                center = mean(window)
+                spread = pstdev(window)
+                entry["mean"] = round(center, 2)
+                entry["lo"] = round(max(0.0, center - spread), 2)
+                entry["hi"] = round(center + spread, 2)
         out.append(entry)
     return out
 
