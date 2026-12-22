@@ -849,9 +849,9 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
   cursor: pointer; transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
 .ui-cal-day:hover, .ui-cal-day:focus-visible { background: var(--panel); outline: none; }
-.ui-cal-day.is-outside { color: var(--ink-3); opacity: .55; }
+.ui-cal-day.is-outside { color: var(--ink-3); font-style: italic; }
 .ui-cal-day.is-today:not(.is-selected) { border-color: var(--rule); font-weight: 600; }
-.ui-cal-day.is-selected { background: var(--ink); color: var(--paper); font-weight: 600; opacity: 1; }
+.ui-cal-day.is-selected { background: var(--ink); color: var(--paper); font-weight: 600; font-style: normal; }
 .ui-cal-day.has-data::after {
   content: ""; position: absolute; bottom: 4px; left: 50%;
   width: 3px; height: 3px; border-radius: 50%;

@@ -432,6 +432,7 @@
   "theme.dark": "深色",
   "theme.label": "外观",
   "theme.light": "浅色",
+  "ui.calendar.day_has_data": "{date}，有记录",
   "ui.calendar.has_data": "有记录",
   "ui.calendar.next_month": "下个月",
   "ui.calendar.pick": "打开日历",

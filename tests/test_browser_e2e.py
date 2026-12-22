@@ -86,6 +86,11 @@ def test_real_chromium_dashboard_and_settings(tmp_path: Path):
             page.locator("#date-pick-btn").click()
             page.wait_for_selector(".ui-cal", timeout=5_000)
             assert page.locator(".ui-cal-day.has-data").count() >= 1
+            assert page.locator(".ui-cal-day[aria-selected]").count() == 0
+            assert page.locator('.ui-cal-day.is-selected[aria-pressed="true"]').count() == 1
+            selected_label = page.locator(".ui-cal-day.is-selected").get_attribute("aria-label") or ""
+            selected_text = page.locator(".ui-cal-day.is-selected").inner_text().strip()
+            assert selected_text and selected_text in selected_label
             page.keyboard.press("Escape")
             page.wait_for_function("() => !document.querySelector('.ui-cal')")
 
