@@ -44,3 +44,14 @@ def test_the_checker_is_usable_on_its_own() -> None:
     ok = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
     assert ok.returncode == 0, f"检查未通过：\n{ok.stdout}{ok.stderr}"
     assert ok.stdout.strip() == "", f"通过时应无输出，实际：{ok.stdout!r}"
+
+
+def test_app_css_uses_high_contrast_focus_tokens_without_outline_none() -> None:
+    """Custom focus rules in app.css must define shared focus tokens and avoid outline: none."""
+    import re
+
+    css = (ROOT / "health_by" / "web" / "css" / "app.css").read_text(encoding="utf-8")
+    assert "--focus-ring:" in css
+    assert "--focus-ring-offset:" in css
+    assert not re.search(r"outline\s*:\s*none\b", css), "app.css must not suppress focus outlines with outline: none"
+

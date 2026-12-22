@@ -246,3 +246,140 @@ def test_real_chromium_dashboard_and_settings(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def _srgb_to_linear(channel: int) -> float:
+    c = channel / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _parse_css_color(color: str) -> tuple[int, int, int]:
+    import re
+
+    m = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", color.strip())
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    h = color.strip().lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _contrast_ratio(c1: str, c2: str) -> float:
+    r1, g1, b1 = _parse_css_color(c1)
+    r2, g2, b2 = _parse_css_color(c2)
+    l1 = 0.2126 * _srgb_to_linear(r1) + 0.7152 * _srgb_to_linear(g1) + 0.0722 * _srgb_to_linear(b1)
+    l2 = 0.2126 * _srgb_to_linear(r2) + 0.7152 * _srgb_to_linear(g2) + 0.0722 * _srgb_to_linear(b2)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def test_focus_ring_contrast_light_and_dark(tmp_path: Path):
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    data_dir = tmp_path / "focus-data"
+    assert make_dev_data.build(data_dir, days=35) == 0
+
+    port = _free_port()
+    cfg = Config(data_dir=data_dir, host="127.0.0.1", port=port)
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    try:
+        _wait_ready(port)
+        base_url = f"http://127.0.0.1:{port}"
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
+
+            def assert_focused_ring(label: str, expected_offset: str | None = None) -> None:
+                info = page.evaluate(
+                    """() => {
+                        const el = document.activeElement;
+                        const cs = getComputedStyle(el);
+                        const root = getComputedStyle(document.documentElement);
+                        return {
+                            focusVisible: el.matches(':focus-visible'),
+                            outlineStyle: cs.outlineStyle,
+                            outlineWidth: cs.outlineWidth,
+                            outlineColor: cs.outlineColor,
+                            outlineOffset: cs.outlineOffset,
+                            paperRaised: root.getPropertyValue('--paper-raised').trim(),
+                            panel: root.getPropertyValue('--panel').trim(),
+                        };
+                    }"""
+                )
+                assert info["focusVisible"], f"{label} did not match :focus-visible"
+                assert info["outlineStyle"] == "solid", f"{label} outline-style={info['outlineStyle']}"
+                assert info["outlineWidth"] == "2px", f"{label} outline-width={info['outlineWidth']}"
+                if expected_offset is not None:
+                    assert info["outlineOffset"] == expected_offset, (
+                        f"{label} outline-offset={info['outlineOffset']} != {expected_offset}"
+                    )
+                assert _contrast_ratio(info["outlineColor"], info["paperRaised"]) >= 3.0, (
+                    f"{label} contrast vs --paper-raised below 3:1"
+                )
+                assert _contrast_ratio(info["outlineColor"], info["panel"]) >= 3.0, (
+                    f"{label} contrast vs --panel below 3:1"
+                )
+
+            for theme in ("light", "dark"):
+                page.goto(f"{base_url}/?lang=en", wait_until="networkidle")
+                page.wait_for_selector("#card-today:not([hidden])", timeout=10_000)
+                page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
+
+                # Calendar day and nav buttons
+                page.locator("#date-pick-btn").focus()
+                page.keyboard.press("Enter")
+                page.wait_for_selector(".ui-cal", timeout=5_000)
+                page.keyboard.press("ArrowRight")
+                assert_focused_ring(f"{theme} .ui-cal-day")
+
+                page.locator(".ui-cal-nav").first.focus()
+                page.keyboard.press("Tab")
+                assert_focused_ring(f"{theme} .ui-cal-nav")
+                page.keyboard.press("Escape")
+
+                # AI custom date range input
+                page.locator('[data-ai-preset="custom"]').click()
+                page.wait_for_selector("#ai-custom-range:not([hidden])", timeout=5_000)
+                box_before = page.locator("#ai-window-start").bounding_box()
+                page.locator("#ai-window-start").focus()
+                page.keyboard.press("Tab")
+                page.keyboard.press("Shift+Tab")
+                assert_focused_ring(f"{theme} .date-range-group input[data-date-input]")
+                box_after = page.locator("#ai-window-start").bounding_box()
+                assert box_before == box_after
+
+                # Batch dialog date input
+                page.locator("#batch-btn").click()
+                page.wait_for_selector("#batch-dialog[open]", timeout=5_000)
+                page.locator("#batch-start").focus()
+                page.keyboard.press("Tab")
+                page.keyboard.press("Shift+Tab")
+                assert_focused_ring(f"{theme} .batch-dialog input[data-date-input]")
+                page.keyboard.press("Escape")
+
+                # Settings: select menu option (inset -2px) and #ai-enabled toggle
+                page.goto(f"{base_url}/settings?lang=en", wait_until="networkidle")
+                page.wait_for_selector('[data-ui-select="theme"]', timeout=10_000)
+                page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
+
+                page.locator('[data-ui-select="theme"]').focus()
+                page.keyboard.press("ArrowDown")
+                page.wait_for_selector(".ui-select-menu", timeout=5_000)
+                page.keyboard.press("ArrowDown")
+                assert_focused_ring(f"{theme} .ui-select-option", expected_offset="-2px")
+                page.keyboard.press("Escape")
+
+                toggle_before = page.locator("#ai-enabled").bounding_box()
+                page.locator("#save-goals").focus()
+                page.keyboard.press("Tab")
+                assert_focused_ring(f"{theme} #ai-enabled")
+                toggle_after = page.locator("#ai-enabled").bounding_box()
+                assert toggle_before == toggle_after
+
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
