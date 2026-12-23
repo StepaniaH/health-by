@@ -246,3 +246,162 @@ def test_real_chromium_dashboard_and_settings(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_batch_dialog_inline_errors_and_aria(tmp_path: Path):
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    data_dir = tmp_path / "batch-dialog-data"
+    assert make_dev_data.build(data_dir, days=35) == 0
+
+    port = _free_port()
+    cfg = Config(data_dir=data_dir, host="127.0.0.1", port=port)
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    try:
+        _wait_ready(port)
+        base_url = f"http://127.0.0.1:{port}"
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
+            cdp = context.new_cdp_session(page)
+            page_errors: list[str] = []
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+
+            page.goto(f"{base_url}/?lang=en", wait_until="networkidle")
+            page.wait_for_selector("#batch-btn", timeout=10_000)
+
+            dialog = page.locator("#batch-dialog")
+            batch_start = page.locator("#batch-start")
+            batch_end = page.locator("#batch-end")
+            batch_error = page.locator("#batch-error")
+            submit_btn = page.locator('#batch-form button[type="submit"]')
+            toast = page.locator("#toast")
+
+            # Open dialog: mounted role="alert" region is present (not hidden / display:none) and inputs point to #batch-hint.
+            page.locator("#batch-btn").click()
+            assert dialog.evaluate("el => el.open") is True
+            assert batch_error.get_attribute("role") == "alert"
+            assert batch_error.get_attribute("hidden") is None
+            assert batch_error.evaluate("el => getComputedStyle(el).display !== 'none'") is True
+            assert batch_error.inner_text() == ""
+            assert batch_start.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_end.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_start.get_attribute("aria-invalid") is None
+            assert batch_end.get_attribute("aria-invalid") is None
+
+            # 1. Over-90-day range: inline error inside dialog, both inputs invalid, #toast remains hidden, AX tree exposes #batch-error.
+            batch_start.fill("2020-01-01")
+            batch_end.fill("2025-01-01")
+            with page.expect_response(lambda res: "/api/v1/sync" in res.url and res.status == 400):
+                submit_btn.click()
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '').includes('90')")
+            assert dialog.evaluate("el => el.open") is True
+            assert toast.is_hidden()
+            assert "At most 90 days per sync." in batch_error.inner_text()
+            assert batch_start.get_attribute("aria-invalid") == "true"
+            assert batch_end.get_attribute("aria-invalid") == "true"
+            assert batch_start.get_attribute("aria-describedby") == "batch-error batch-hint"
+            assert batch_end.get_attribute("aria-describedby") == "batch-error batch-hint"
+            assert batch_start.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is True
+            assert batch_end.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is True
+
+            # Verify #batch-error is NOT ignored in Chromium's accessibility tree while modal is open.
+            cdp.send("DOM.enable")
+            cdp.send("Accessibility.enable")
+            doc_id = cdp.send("DOM.getDocument")["root"]["nodeId"]
+            err_node_id = cdp.send("DOM.querySelector", {"nodeId": doc_id, "selector": "#batch-error"})["nodeId"]
+            ax_nodes = cdp.send("Accessibility.getPartialAXTree", {"nodeId": err_node_id, "fetchRelatives": False})["nodes"]
+            assert any(not n.get("ignored", False) and (n.get("role") or {}).get("value") == "alert" for n in ax_nodes), ax_nodes
+
+            # 2. Repeated identical error submission re-populates #batch-error via requestAnimationFrame.
+            with page.expect_response(lambda res: "/api/v1/sync" in res.url and res.status == 400):
+                submit_btn.click()
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '').includes('90')")
+            assert "At most 90 days per sync." in batch_error.inner_text()
+
+            # 3. Input edit clears error and ARIA/visual invalid state.
+            batch_start.fill("2025-01-01")
+            assert batch_error.inner_text() == ""
+            assert batch_start.get_attribute("aria-invalid") is None
+            assert batch_end.get_attribute("aria-invalid") is None
+            assert batch_start.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_end.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_start.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is False
+            assert batch_end.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is False
+
+            # 4. Malformed single date marks only the malformed input invalid.
+            batch_start.fill("2026-99-99")
+            batch_end.fill("2026-01-10")
+            with page.expect_response(lambda res: "/api/v1/sync" in res.url and res.status == 400):
+                submit_btn.click()
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '').includes('YYYY-MM-DD')")
+            assert dialog.evaluate("el => el.open") is True
+            assert batch_start.get_attribute("aria-invalid") == "true"
+            assert batch_start.get_attribute("aria-describedby") == "batch-error batch-hint"
+            assert batch_start.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is True
+            assert batch_end.get_attribute("aria-invalid") is None
+            assert batch_end.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_end.evaluate("el => el.closest('.date-input-wrap').classList.contains('is-invalid')") is False
+
+            # 5. Whitespace-only date triggers inline error identification without calling /api/v1/sync.
+            sync_requests: list[str] = []
+            page.on("request", lambda req: sync_requests.append(req.url) if "/api/v1/sync" in req.url else None)
+            batch_start.fill("   ")
+            batch_end.fill("2026-01-10")
+            submit_btn.click()
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '').includes('YYYY-MM-DD')")
+            assert sync_requests == []
+            assert dialog.evaluate("el => el.open") is True
+            assert batch_start.get_attribute("aria-invalid") == "true"
+            assert batch_end.get_attribute("aria-invalid") is None
+
+            # 6. HTTP 5xx renders inline in #batch-error without marking valid inputs as aria-invalid.
+            batch_start.fill("2026-01-01")
+            batch_end.fill("2026-01-10")
+
+            def handle_sync_503(route):
+                route.fulfill(status=503, content_type="application/json", body='{"detail":"temporary outage"}')
+
+            page.route("**/api/v1/sync", handle_sync_503)
+            with page.expect_response(lambda res: "/api/v1/sync" in res.url and res.status == 503):
+                submit_btn.click()
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '').includes('503')")
+            assert dialog.evaluate("el => el.open") is True
+            assert toast.is_hidden()
+            assert batch_start.get_attribute("aria-invalid") is None
+            assert batch_end.get_attribute("aria-invalid") is None
+            assert batch_start.get_attribute("aria-describedby") == "batch-hint"
+            assert batch_end.get_attribute("aria-describedby") == "batch-hint"
+            page.unroute("**/api/v1/sync", handle_sync_503)
+
+            # 7. Dialog close (Escape) clears error state before reopen.
+            page.keyboard.press("Escape")
+            page.wait_for_function("() => !document.getElementById('batch-dialog').open")
+            page.wait_for_function("() => (document.getElementById('batch-error').textContent || '') === ''")
+            page.locator("#batch-btn").click()
+            assert dialog.evaluate("el => el.open") is True
+            assert batch_error.inner_text() == ""
+            assert batch_start.get_attribute("aria-invalid") is None
+            assert batch_end.get_attribute("aria-invalid") is None
+
+            # 8. Valid submission closes dialog and announces sync start via #toast.
+            batch_start.fill("2026-01-01")
+            batch_end.fill("2026-01-05")
+            with page.expect_response(lambda res: "/api/v1/sync" in res.url and res.status == 200):
+                submit_btn.click()
+            page.wait_for_function("() => !document.getElementById('batch-dialog').open")
+            page.wait_for_selector("#toast:not([hidden])", timeout=5_000)
+            assert batch_error.inner_text() == ""
+            assert "5" in toast.inner_text()
+
+            assert not page_errors, f"Uncaught page errors: {page_errors}"
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
