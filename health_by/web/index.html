@@ -303,12 +303,13 @@
     <p id="data-note" class="page-note" hidden></p>
 
     <section id="empty-state" class="empty" hidden>
-      <h2><span data-i18n="web.index.text.0103b95be">这一天还没有数据</span></h2>
+      <h2 id="empty-title"><span data-i18n="web.index.text.0103b95be">这一天还没有数据</span></h2>
       <p id="empty-hint" class="muted"></p>
       <div class="empty-actions">
+        <a id="empty-settings" class="btn btn-primary" href="/settings"><span data-i18n="web.index.text.93112c231">去设置</span></a>
         <button id="empty-sync" class="btn"><span data-i18n="web.index.text.d9424dd98">同步这一天</span></button>
-        <a class="btn" href="/settings"><span data-i18n="web.index.text.93112c231">去设置</span></a>
       </div>
+      <p id="empty-import-note" class="empty-import-note muted" hidden></p>
     </section>
 
     <footer class="colophon">

@@ -1,5 +1,5 @@
 import { initTheme } from "./theme.js";
-import { t, initLanguage, formatTimestampISO } from "./i18n.js";
+import { t, initLanguage, language, formatTimestampISO } from "./i18n.js";
 // 设置页：数据源 / Google Health 连接 / 目标 / 同步 / 数据管理
 import { get, post, toast } from "./api.js";
 import { initSelects, ensureFreshDocument } from "./ui-controls.js";
@@ -11,6 +11,18 @@ let aiSaving = false;
 let aiTesting = false;
 let aiHasKey = false;
 let aiModelsLoading = false;
+let ghState = { configured: false, connected: false };
+let oauthGuideInitialized = false;
+let syncPolling = false;
+
+function updateGHButtons() {
+  const connectBtn = $("connect-gh");
+  const disconnectBtn = $("disconnect-gh");
+  const syncBtn = $("sync-now");
+  if (connectBtn) connectBtn.disabled = !ghState.configured;
+  if (disconnectBtn) disconnectBtn.disabled = !(ghState.configured || ghState.connected);
+  if (syncBtn) syncBtn.disabled = !ghState.connected || syncPolling;
+}
 
 function updateAIButtons() {
   const busy = aiSaving || aiTesting || aiModelsLoading;
@@ -112,6 +124,14 @@ async function refresh() {
     chip(gh.connected ? t("web.settings.refresh.5be0323e8") : t("web.settings.refresh.3d52574ce"), gh.connected ? "ok" : "warn"),
   );
   if (gh.needs_reconnect) statusRow.appendChild(chip(t("web.settings.refresh.cf234f87d"), "warn"));
+
+  ghState = { configured: Boolean(gh.configured), connected: Boolean(gh.connected) };
+  updateGHButtons();
+  const guide = $("gh-oauth-guide");
+  if (guide && !oauthGuideInitialized) {
+    guide.open = !gh.configured;
+    oauthGuideInitialized = true;
+  }
 
   $("goal-steps").value = settings.goals.steps ?? 8000;
   $("goal-sleep").value = settings.goals.sleep_minutes ?? 480;
@@ -263,11 +283,33 @@ async function disconnect() {
 
 let syncPollTimer = null;
 
-function pollSync() {
-  if (syncPollTimer !== null) clearInterval(syncPollTimer);
-  const syncBtn = $("sync-now");
-  if (syncBtn) syncBtn.disabled = true;
-  syncPollTimer = setInterval(async () => {
+function describeSyncResult(last) {
+  if (!last) return { text: t("web.settings.pollSync.668d1f64e"), state: "" };
+  if (last.status === "ok") return { text: t("web.settings.pollSync.17a06ecc2"), state: "ok" };
+  if (last.status === "partial") {
+    const failedDays = Number(last.failed_days || 0);
+    const text = failedDays > 0
+      ? t("web.settings.pollSync.partial_failed", { count: failedDays })
+      : t("web.settings.pollSync.partial_incomplete");
+    return { text, state: "error" };
+  }
+  if (last.status === "auth_error") {
+    return { text: last.error || t("web.settings.pollSync.auth_error"), state: "error" };
+  }
+  if (last.status === "error") {
+    return { text: last.error || t("web.settings.pollSync.error"), state: "error" };
+  }
+  return { text: t("web.settings.pollSync.668d1f64e"), state: "" };
+}
+
+function pollSync({ onComplete = null } = {}) {
+  if (syncPollTimer !== null) {
+    clearInterval(syncPollTimer);
+    syncPollTimer = null;
+  }
+  syncPolling = true;
+  updateGHButtons();
+  const check = async () => {
     try {
       const status = await get("/sync/status");
       const progress = status.progress || {};
@@ -275,20 +317,41 @@ function pollSync() {
       if (progress.running) {
         const done = progress.days_completed ?? progress.completed ?? 0;
         const total = progress.days_total ?? progress.total ?? 0;
-        note.textContent = t("web.settings.pollSync.96fd6ed0e", {p1: done, p2: total});
-        return;
+        if (note) {
+          note.textContent = t("web.settings.pollSync.96fd6ed0e", {p1: done, p2: total});
+          if (note.dataset) note.dataset.state = "";
+        }
+        return true;
       }
-      clearInterval(syncPollTimer);
-      syncPollTimer = null;
-      if (syncBtn) syncBtn.disabled = false;
-      note.textContent = status.last_result && status.last_result.status === "ok" ? t("web.settings.pollSync.17a06ecc2") : t("web.settings.pollSync.668d1f64e");
+      if (syncPollTimer !== null) {
+        clearInterval(syncPollTimer);
+        syncPollTimer = null;
+      }
+      syncPolling = false;
+      updateGHButtons();
+      const summary = describeSyncResult(status.last_result);
+      if (note) {
+        note.textContent = summary.text;
+        if (note.dataset) note.dataset.state = summary.state;
+      }
+      if (onComplete) onComplete(status.last_result, summary);
       await loadRuns();
+      return false;
     } catch {
-      clearInterval(syncPollTimer);
-      syncPollTimer = null;
-      if (syncBtn) syncBtn.disabled = false;
+      if (syncPollTimer !== null) {
+        clearInterval(syncPollTimer);
+        syncPollTimer = null;
+      }
+      syncPolling = false;
+      updateGHButtons();
+      return false;
     }
-  }, 1000);
+  };
+  check().then((running) => {
+    if (running && syncPolling && syncPollTimer === null) {
+      syncPollTimer = setInterval(check, 1000);
+    }
+  });
 }
 
 async function syncNow() {
@@ -299,7 +362,7 @@ async function syncNow() {
     toast(t("web.settings.syncNow.e4fe33414"));
     pollSync();
   } catch (error) {
-    if (syncBtn) syncBtn.disabled = false;
+    updateGHButtons();
     toast(error.message, true);
   }
 }
@@ -320,20 +383,52 @@ async function clearData() {
   }
 }
 
-function handleOauthBanner() {
-  const params = new URLSearchParams(window.location.search);
-  const oauth = params.get("oauth");
-  if (!oauth) return;
-  const banner = $("oauth-banner");
-  if (oauth === "ok") {
-    banner.textContent = t("web.settings.handleOauthBanner.3b2f7c816");
-    banner.className = "banner ok";
+function renderOauthBanner(banner, text, klass, { showDashboardLink = false } = {}) {
+  banner.className = `banner ${klass}`.trim();
+  const messageNode = document.createElement("span");
+  messageNode.textContent = text;
+  if (showDashboardLink) {
+    const link = document.createElement("a");
+    link.className = "btn btn-primary btn-sm";
+    link.href = `/?lang=${encodeURIComponent(language)}`;
+    link.textContent = t("web.settings.handleOauthBanner.view_dashboard");
+    banner.replaceChildren(messageNode, link);
   } else {
-    banner.textContent = t("web.settings.handleOauthBanner.57b7153aa", {p1: params.get("message") || t("web.settings.handleOauthBanner.13a46616e")});
-    banner.className = "banner error";
+    banner.replaceChildren(messageNode);
   }
   banner.hidden = false;
-  window.history.replaceState({}, "", "/settings");
+}
+
+function handleOauthBanner() {
+  const url = new URL(window.location.href);
+  const oauth = url.searchParams.get("oauth");
+  if (!oauth) return;
+  const message = url.searchParams.get("message");
+  const banner = $("oauth-banner");
+  if (oauth === "ok") {
+    renderOauthBanner(banner, t("web.settings.handleOauthBanner.3b2f7c816"), "ok");
+    pollSync({
+      onComplete: (last, summary) => {
+        if (last && (last.status === "auth_error" || last.status === "error")) {
+          renderOauthBanner(banner, summary.text, "error");
+        } else {
+          const doneText = last && last.status === "ok"
+            ? t("web.settings.handleOauthBanner.sync_done")
+            : t("web.settings.handleOauthBanner.3b2f7c816");
+          renderOauthBanner(banner, doneText, "ok", { showDashboardLink: true });
+        }
+      },
+    });
+  } else {
+    renderOauthBanner(
+      banner,
+      t("web.settings.handleOauthBanner.57b7153aa", { p1: message || t("web.settings.handleOauthBanner.13a46616e") }),
+      "error",
+    );
+  }
+  url.searchParams.delete("oauth");
+  url.searchParams.delete("message");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 async function copyRedirectUri() {
@@ -365,7 +460,7 @@ function bind() {
   $("ai-clear-key").addEventListener("click", () => saveAI(true));
   $("save-credentials").addEventListener("click", saveCredentials);
   $("copy-redirect-uri")?.addEventListener("click", copyRedirectUri);
-  $("connect-gh").addEventListener("click", () => { window.location.href = "/oauth/start"; });
+  $("connect-gh").addEventListener("click", () => { window.location.href = `/oauth/start?lang=${encodeURIComponent(language)}`; });
   $("disconnect-gh").addEventListener("click", disconnect);
   $("save-goals").addEventListener("click", () => save({
     goals: { steps: Number($("goal-steps").value), sleep_minutes: Number($("goal-sleep").value) },

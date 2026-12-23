@@ -246,3 +246,104 @@ def test_real_chromium_dashboard_and_settings(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_real_chromium_zero_day_onboarding_and_oauth_flow(tmp_path: Path):
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    data_dir = tmp_path / "fresh-empty-data"
+    port = _free_port()
+    cfg = Config(data_dir=data_dir, host="127.0.0.1", port=port)
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    try:
+        _wait_ready(port)
+        base_url = f"http://127.0.0.1:{port}"
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = context.new_page()
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+
+            # 1. Fresh 0-day dashboard in English: hides #card-ai, omits data_dir, disables sync/batch,
+            # promotes Open settings, mentions health-by import-fitbit, links disconnected status to /settings.
+            page.goto(f"{base_url}/?lang=en", wait_until="networkidle")
+            page.wait_for_selector("#empty-state:not([hidden])", timeout=10_000)
+            assert page.locator("#card-ai").is_hidden()
+            assert page.locator("#sync-btn").is_disabled()
+            assert page.locator("#batch-btn").is_disabled()
+            assert page.locator("#empty-sync").is_hidden()
+            assert page.locator("#empty-sync").is_disabled()
+            assert "btn-primary" in (page.locator("#empty-settings").get_attribute("class") or "")
+            assert page.locator("#empty-title").inner_text().strip() == "Welcome to Health By"
+            hint_text = page.locator("#empty-hint").inner_text()
+            assert str(data_dir) not in hint_text
+            assert "health-by import-fitbit" in page.locator("#empty-import-note").inner_text()
+
+            # 2. Clicking disconnected status in masthead navigates to /settings.
+            meta_link = page.locator("#masthead-meta a.masthead-meta-link")
+            assert meta_link.is_visible()
+            meta_link.click()
+            page.wait_for_url(f"{base_url}/settings?lang=en", timeout=10_000)
+            page.wait_for_selector("#gh-oauth-guide[open]", timeout=10_000)
+
+            # 3. Unconfigured Settings expands OAuth guide and disables Connect, Disconnect, Sync now.
+            assert page.locator("#connect-gh").is_disabled()
+            assert page.locator("#disconnect-gh").is_disabled()
+            assert page.locator("#sync-now").is_disabled()
+
+            # 4. Direct navigation to /oauth/start without credentials redirects to Settings error banner.
+            page.goto(f"{base_url}/oauth/start?lang=en", wait_until="networkidle")
+            page.wait_for_selector("#oauth-banner:not([hidden])", timeout=10_000)
+            assert "/settings" in page.url
+            assert "lang=en" in page.url
+            assert "oauth=" not in page.url
+            assert "error" in (page.locator("#oauth-banner").get_attribute("class") or "")
+            assert "Client ID" in page.locator("#oauth-banner").inner_text()
+
+            # 5. Returning to /settings?oauth=ok&lang=en preserves ?lang=en, polls sync,
+            # surfaces sync failure clearly, and offers View dashboard when sync completes.
+            page.route(
+                "**/api/v1/sync/status",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='{"running":false,"progress":{"running":false},"last_result":{"status":"auth_error","error":"Token expired"}}',
+                ),
+            )
+            page.goto(f"{base_url}/settings?oauth=ok&lang=en", wait_until="networkidle")
+            page.wait_for_function(
+                "() => (document.getElementById('sync-note')?.textContent || '').includes('Token expired')",
+                timeout=10_000,
+            )
+            assert page.url.endswith("/settings?lang=en")
+            assert "Token expired" in page.locator("#oauth-banner").inner_text()
+            page.unroute("**/api/v1/sync/status")
+
+            page.route(
+                "**/api/v1/sync/status",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='{"running":false,"progress":{"running":false},"last_result":{"status":"ok","results":[]}}',
+                ),
+            )
+            page.goto(f"{base_url}/settings?oauth=ok&lang=en", wait_until="networkidle")
+            page.wait_for_selector('#oauth-banner a[href="/?lang=en"]', timeout=10_000)
+            assert page.url.endswith("/settings?lang=en")
+            assert "View dashboard" in page.locator('#oauth-banner a[href="/?lang=en"]').inner_text()
+            page.unroute("**/api/v1/sync/status")
+
+            assert not page_errors, f"Uncaught page errors: {page_errors}"
+            unexpected_console = [msg for msg in console_errors if "404 (Not Found)" not in msg]
+            assert not unexpected_console, f"Unexpected console errors: {unexpected_console}"
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

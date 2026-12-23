@@ -1,5 +1,5 @@
 import { initTheme } from "./theme.js";
-import { t, initLanguage } from "./i18n.js";
+import { t, initLanguage, language } from "./i18n.js";
 // 看板协调器：报头元信息、请求编排、URL 同步、轮询、分区导航与初始化
 import { get, post, toast } from "./api.js";
 import { bindAI, loadAI, renderAI } from "./ai.js";
@@ -44,21 +44,45 @@ function buildExtraMeta(day, analysis) {
   state.extraMeta = items;
 }
 
+function settingsHref() {
+  return `/settings?lang=${encodeURIComponent(language)}`;
+}
+
+function isProviderConnected() {
+  const provider = (state.status || {}).provider || {};
+  if (provider.auth_kind === "none") return true;
+  return Boolean(provider.connected);
+}
+
+function updateSyncControls() {
+  const disabled = !isProviderConnected() || Boolean(state.syncTimer);
+  for (const id of ["sync-btn", "batch-btn", "empty-sync"]) {
+    const node = $(id);
+    if (node) node.disabled = disabled;
+  }
+}
+
 function updateMeta() {
   const node = $("masthead-meta");
   clear(node);
   const items = [];
   const provider = (state.status || {}).provider || {};
   if (provider.provider === "google-health") {
-    if (provider.needs_reconnect) items.push({ text: t("web.dashboard.updateMeta.d9f0827f3"), klass: "state-warn" });
-    else if (!provider.connected) items.push({ text: t("web.dashboard.updateMeta.ba4e26f3b"), klass: "state-warn" });
+    if (provider.needs_reconnect) items.push({ text: t("web.dashboard.updateMeta.d9f0827f3"), klass: "state-warn", href: settingsHref() });
+    else if (!provider.connected) items.push({ text: t("web.dashboard.updateMeta.ba4e26f3b"), klass: "state-warn", href: settingsHref() });
     else items.push({ text: "Google Health" });
   }
   for (const item of state.extraMeta) items.push(item);
   const run = (state.status || {}).last_sync_run;
   if (run && run.finished_at) items.push({ text: t("web.dashboard.updateMeta.69206da39", {p1: agoText(run.finished_at)}) });
   items.forEach((item) => {
-    node.appendChild(h("span", { class: item.klass || "", text: item.text }));
+    if (item.href) {
+      node.appendChild(h("span", { class: item.klass || "" }, [
+        h("a", { class: "masthead-meta-link", href: item.href, text: item.text }),
+      ]));
+    } else {
+      node.appendChild(h("span", { class: item.klass || "", text: item.text }));
+    }
   });
 }
 
@@ -232,17 +256,37 @@ async function load() {
 function showEmpty() {
   clearDayView();
   const range = state.range;
-  $("empty-hint").textContent = range
+  const hasArchive = Boolean(range) && (state.status?.days_stored ?? range.count) > 0;
+  const titleNode = $("empty-title");
+  if (titleNode) {
+    titleNode.textContent = hasArchive
+      ? t("web.index.text.0103b95be")
+      : t("web.dashboard.showEmpty.welcome_title");
+  }
+  $("empty-hint").textContent = hasArchive
     ? t("web.dashboard.showEmpty.eff81bd92", {p1: range.from, p2: range.to, p3: range.count})
-    : (state.status?.data_dir ? t("web.dashboard.showEmpty.41fdb5fe1", {p1: t("web.dashboard.showEmpty.d57d43e60", {p1: state.status.data_dir})}) : t("web.dashboard.showEmpty.d3c786ce4", {}));
+    : t("web.dashboard.showEmpty.d3c786ce4");
+  const importNote = $("empty-import-note");
+  if (importNote) {
+    clear(importNote);
+    if (!hasArchive) {
+      importNote.appendChild(document.createTextNode(t("web.dashboard.showEmpty.offline_import_prefix")));
+      importNote.appendChild(h("code", { text: "health-by import-fitbit <archive.zip>" }));
+      importNote.appendChild(document.createTextNode(t("web.dashboard.showEmpty.offline_import_suffix")));
+    }
+    importNote.hidden = hasArchive;
+  }
+  setHidden("empty-sync", !hasArchive);
+  updateSyncControls();
   setHidden("data-note", true);
-  setHidden("card-ai", false);
+  setHidden("card-ai", !hasArchive);
   setHidden("empty-state", false);
 }
 
 async function refreshStatus() {
   state.status = await get("/status");
   updateMeta();
+  updateSyncControls();
 }
 
 // ---------- 日期 ↔ URL ----------
@@ -329,8 +373,7 @@ function watchSync() {
         return;
       }
       clearInterval(state.syncTimer);
-      button.disabled = false;
-      batchButton.disabled = false;
+      state.syncTimer = null;
       $("sync-note").textContent = "";
       const outcome = syncOutcome(status.last_result);
       toast(outcome.text, outcome.bad, outcome.warn);
@@ -338,8 +381,8 @@ function watchSync() {
       await load();
     } catch (error) {
       clearInterval(state.syncTimer);
-      button.disabled = false;
-      batchButton.disabled = false;
+      state.syncTimer = null;
+      updateSyncControls();
       toast(error.message, true);
     }
   }, 1000);
@@ -470,6 +513,7 @@ async function init() {
   } catch (error) {
     toast(error.message, true);
     state.date = dateFromUrl() || new Date().toISOString().slice(0, 10);
+    updateSyncControls();
   }
   rememberDate("replace");
   await load();
