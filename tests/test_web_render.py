@@ -187,16 +187,33 @@ for (const lang of ['zh', 'en']) {
       .replace(/^init\(\);$/gm, '');
     vm.runInContext(code, sandbox);
   }
-  vm.runInContext(`state.range = null; state.status = { data_dir: '/tmp/data' };`, sandbox);
+  vm.runInContext(`state.range = null; state.status = { data_dir: '/tmp/data', days_stored: 0, provider: { provider: 'google-health', auth_kind: 'oauth', connected: false } };`, sandbox);
   sandbox.showEmpty();
   assert.equal(nodes.get('empty-state').hidden, false);
   assert.equal(nodes.get('section-nav').hidden, true);
-  assert.equal(nodes.get('card-ai').hidden, false);
-  assert(nodes.get('empty-hint').textContent.includes('/tmp/data'));
+  assert.equal(nodes.get('card-ai').hidden, true);
+  assert(!nodes.get('empty-hint').textContent.includes('/tmp/data'));
+  assert.equal(nodes.get('empty-import-note').hidden, false);
+  assert(nodes.get('empty-import-note').children.some(c => c.tag === 'code' && c.textContent.includes('health-by import-fitbit')));
+  assert.equal(nodes.get('sync-btn').disabled, true);
+  assert.equal(nodes.get('batch-btn').disabled, true);
+  assert.equal(nodes.get('empty-sync').disabled, true);
+  assert.equal(nodes.get('empty-sync').hidden, true);
+  const metaSpan = nodes.get('masthead-meta').children[0];
+  assert.equal(metaSpan.children[0].tag, 'a');
 
-  vm.runInContext(`state.status = null;`, sandbox);
+  // Populated archive missing a single day keeps #card-ai visible and hides offline import note.
+  vm.runInContext(`state.range = { from: '2026-06-01', to: '2026-06-10', count: 10 }; state.status = { days_stored: 10, provider: { provider: 'google-health', auth_kind: 'oauth', connected: true } };`, sandbox);
+  sandbox.showEmpty();
+  assert.equal(nodes.get('card-ai').hidden, false);
+  assert.equal(nodes.get('empty-import-note').hidden, true);
+  assert.equal(nodes.get('empty-sync').hidden, false);
+  assert.equal(nodes.get('empty-sync').disabled, false);
+
+  vm.runInContext(`state.range = null; state.status = null;`, sandbox);
   sandbox.showEmpty();
   assert(nodes.get('empty-hint').textContent.length > 0);
+  assert.equal(nodes.get('card-ai').hidden, true);
 }
 """
     result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=10)

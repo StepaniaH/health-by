@@ -379,7 +379,37 @@ def test_credentials_keep_existing_secret(client):
 
 
 def test_oauth_start_requires_credentials(client):
-    assert client.get("/oauth/start", follow_redirects=False).status_code == 400
+    response = client.get("/oauth/start", follow_redirects=False)
+    assert response.status_code == 302
+    location = response.headers["location"]
+    assert location.startswith("/settings?oauth=error&message=")
+
+    en_response = client.get("/oauth/start?lang=en", follow_redirects=False)
+    assert en_response.status_code == 302
+    en_location = en_response.headers["location"]
+    assert en_location.startswith("/settings?oauth=error&message=")
+    assert "&lang=en" in en_location
+    assert "Client%20ID" in en_location
+
+
+def test_sync_preflight_rejects_disconnected_oauth_provider_with_localized_error(
+    tmp_cfg, product_provider_defaults,
+):
+    application = create_app(tmp_cfg)
+    try:
+        api = TestClient(application)
+        en_resp = api.post("/api/v1/sync?lang=en", json={"days": 1})
+        assert en_resp.status_code == 400
+        assert "Settings" in en_resp.json()["detail"]
+        assert api.get("/api/v1/sync/status").json()["last_result"] is None
+
+        zh_resp = api.post("/api/v1/sync?lang=zh", json={"days": 1})
+        assert zh_resp.status_code == 400
+        assert "设置页" in zh_resp.json()["detail"]
+    finally:
+        application.state.engine.shutdown()
+        application.state.engine.close()
+        application.state.conn.close()
 
 
 def test_oauth_start_redirects_to_google(client):

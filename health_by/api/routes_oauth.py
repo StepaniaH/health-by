@@ -30,7 +30,10 @@ def oauth_start(request: Request) -> RedirectResponse:
     with conn_lock:
         credentials = engine.credentials_for("google-health") or {}
         if not credentials.get("client_id") or not credentials.get("client_secret"):
-            raise HTTPException(status_code=400, detail=t("server.api.app.oauth_start.1e09bbdc7"))
+            message = quote(t("server.api.app.oauth_start.1e09bbdc7"))
+            lang = request.query_params.get("lang")
+            lang_suffix = f"&lang={quote(lang)}" if lang in ("en", "zh") else ""
+            return RedirectResponse(f"/settings?oauth=error&message={message}{lang_suffix}", status_code=302)
         provider = get_provider("google-health")
         verifier, challenge = provider.new_pkce()
         state = secrets.token_urlsafe(24)

@@ -60,6 +60,12 @@ def sync(request: Request, payload: dict | None = None) -> dict:
     if len(dates) > SYNC_MAX_DAYS:
         raise HTTPException(status_code=400, detail=t("server.api.app.sync.00b5cfc7d", SYNC_MAX_DAYS=SYNC_MAX_DAYS))
     with request.app.state.conn_lock:
+        auth = engine.auth_status()
+        if auth.get("auth_kind") == "oauth" and not auth.get("connected"):
+            raise HTTPException(
+                status_code=400,
+                detail=t("server.engine._fresh_credentials.865508731"),
+            )
         job = engine.start_background(dates)
     return {
         "started": True,
