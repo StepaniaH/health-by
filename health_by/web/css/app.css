@@ -489,6 +489,14 @@ table.data.weekly td:nth-child(3) { width: 132px; }
   outline: none;
 }
 .batch-dialog .muted { font-size: 12px; color: var(--ink-3); }
+.batch-error {
+  margin: 10px 0 0; padding: 8px 12px;
+  border-left: 3px solid var(--danger); border-radius: 2px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--paper-raised));
+  color: var(--danger); font-size: 12.5px; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.batch-error:empty { margin: 0; padding: 0; border: 0; background: transparent; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 /* ---------- 分区缺失说明 ---------- */
@@ -927,6 +935,15 @@ code { background: var(--panel); padding: 1px 5px; border-radius: 3px; font-size
 .batch-dialog .date-input-wrap:focus-within {
   border-color: var(--ink);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.batch-dialog .date-input-wrap.is-invalid,
+.batch-dialog .date-input-wrap:has(input[aria-invalid="true"]) {
+  border-color: var(--danger);
+}
+.batch-dialog .date-input-wrap.is-invalid:focus-within,
+.batch-dialog .date-input-wrap:has(input[aria-invalid="true"]):focus-within {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
 }
 .batch-dialog input[data-date-input] {
   flex: 1 1 auto; min-width: 0; border: 0; background: transparent; height: 34px; padding: 0;

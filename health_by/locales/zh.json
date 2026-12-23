@@ -536,6 +536,7 @@
   "web.dashboard.baselineWindowText.f6429626a": "近 {days} 天",
   "web.dashboard.baselineWindowText.f6429626a.one": "近 {days} 天",
   "web.dashboard.baselineWindowText.f6429626a.other": "近 {days} 天",
+  "web.dashboard.batch.invalid_date": "请输入有效的开始和结束日期（YYYY-MM-DD）。",
   "web.dashboard.bindControls.f08f99eb0": "已加入队列：{p1} 天",
   "web.dashboard.bindControls.f08f99eb0.one": "已加入队列：{p1} 天",
   "web.dashboard.bindControls.f08f99eb0.other": "已加入队列：{p1} 天",

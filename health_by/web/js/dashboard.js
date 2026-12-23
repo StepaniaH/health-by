@@ -402,6 +402,16 @@ function bindSectionNav() {
   window.addEventListener("resize", update, { passive: true });
 }
 
+function isValidIsoDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
 function bindControls() {
   bindAI();
   $("date-prev").addEventListener("click", () => navigate(-1));
@@ -426,27 +436,81 @@ function bindControls() {
   $("empty-sync").addEventListener("click", doSync);
 
   const dialog = $("batch-dialog");
+  const batchStart = $("batch-start");
+  const batchEnd = $("batch-end");
+  const batchError = $("batch-error");
+  const batchInputs = [batchStart, batchEnd];
+  let batchErrorToken = 0;
+
+  function clearBatchError() {
+    batchErrorToken += 1;
+    batchError.textContent = "";
+    for (const input of batchInputs) {
+      input.removeAttribute("aria-invalid");
+      input.setAttribute("aria-describedby", "batch-hint");
+      input.closest(".date-input-wrap")?.classList.remove("is-invalid");
+    }
+  }
+
+  function setBatchError(message, invalidIds = []) {
+    const token = ++batchErrorToken;
+    const invalidSet = new Set(invalidIds);
+    for (const input of batchInputs) {
+      const invalid = invalidSet.has(input.id);
+      if (invalid) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "batch-error batch-hint");
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.setAttribute("aria-describedby", "batch-hint");
+      }
+      input.closest(".date-input-wrap")?.classList.toggle("is-invalid", invalid);
+    }
+    batchError.textContent = "";
+    requestAnimationFrame(() => {
+      if (batchErrorToken === token) batchError.textContent = message;
+    });
+  }
+
+  for (const input of batchInputs) {
+    input.addEventListener("input", clearBatchError);
+    input.addEventListener("change", clearBatchError);
+  }
+  dialog.addEventListener("cancel", clearBatchError);
+  dialog.addEventListener("close", clearBatchError);
+
   $("batch-btn").addEventListener("click", () => {
+    clearBatchError();
     const today = state.today || new Date().toISOString().slice(0, 10);
     const start = new Date();
     start.setDate(start.getDate() - 29);
-    if (!$("batch-start").value) $("batch-start").value = start.toISOString().slice(0, 10);
-    if (!$("batch-end").value) $("batch-end").value = today;
+    if (!batchStart.value) batchStart.value = start.toISOString().slice(0, 10);
+    if (!batchEnd.value) batchEnd.value = today;
     dialog.showModal();
   });
   $("batch-cancel").addEventListener("click", () => dialog.close());
   $("batch-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const start = $("batch-start").value;
-    const end = $("batch-end").value;
-    if (!start || !end) return;
+    clearBatchError();
+    const start = batchStart.value.trim();
+    const end = batchEnd.value.trim();
+    const invalidFormatIds = [];
+    if (!isValidIsoDate(start)) invalidFormatIds.push("batch-start");
+    if (!isValidIsoDate(end)) invalidFormatIds.push("batch-end");
+    if (!start || !end) {
+      setBatchError(t("web.dashboard.batch.invalid_date"), invalidFormatIds);
+      return;
+    }
     try {
       const result = await post("/sync", { start, end });
       dialog.close();
       toast(t("web.dashboard.bindControls.f08f99eb0", {p1: result.dates.length}));
       watchSync();
     } catch (error) {
-      toast(error.message, true);
+      const invalidIds = error?.status === 400
+        ? (invalidFormatIds.length ? invalidFormatIds : ["batch-start", "batch-end"])
+        : [];
+      setBatchError(error?.message || String(error), invalidIds);
     }
   });
 }

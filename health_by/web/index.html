@@ -322,9 +322,10 @@
   <dialog id="batch-dialog" class="batch-dialog" aria-labelledby="batch-dialog-title">
     <form id="batch-form">
       <h3 id="batch-dialog-title"><span data-i18n="web.index.text.6f957b4d8">批量同步</span></h3>
-      <label><span data-i18n="web.index.text.760506491">开始日期</span><input type="text" inputmode="numeric" placeholder="YYYY-MM-DD" autocomplete="off" data-date-input id="batch-start" required></label>
-      <label><span data-i18n="web.index.text.895cd52fb">结束日期</span><input type="text" inputmode="numeric" placeholder="YYYY-MM-DD" autocomplete="off" data-date-input id="batch-end" required></label>
+      <label><span data-i18n="web.index.text.760506491">开始日期</span><input type="text" inputmode="numeric" placeholder="YYYY-MM-DD" autocomplete="off" data-date-input id="batch-start" aria-describedby="batch-hint" required></label>
+      <label><span data-i18n="web.index.text.895cd52fb">结束日期</span><input type="text" inputmode="numeric" placeholder="YYYY-MM-DD" autocomplete="off" data-date-input id="batch-end" aria-describedby="batch-hint" required></label>
       <p class="muted" id="batch-hint"><span data-i18n="web.index.text.61fc8688b">单次最多 90 天。</span></p>
+      <p id="batch-error" class="batch-error" role="alert"></p>
       <div class="dialog-actions">
         <button type="button" class="btn" id="batch-cancel"><span data-i18n="web.index.text.2cd0f3be8">取消</span></button>
         <button type="submit" class="btn btn-primary"><span data-i18n="web.index.text.8dabf1df8">开始同步</span></button>
