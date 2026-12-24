@@ -96,6 +96,80 @@ def test_sync_runs_and_last_successful(conn):
     assert storage.last_successful_sync(conn) == "t1"
 
 
+def test_sync_runs_queries_use_date_id_index(conn):
+    d1 = shift_iso(DAY, -3)
+    d2 = shift_iso(DAY, -2)
+    d3 = shift_iso(DAY, -1)
+    d4 = DAY
+    d5 = shift_iso(DAY, 1)
+
+    # Seed sync_runs across multiple dates, statuses, and NULL edge cases.
+    rows = [
+        (d1, "error", 0, None),
+        (d1, "ok", 31, 14),  # recovered after earlier error
+        (d2, "ok", 31, 12),
+        (d2, "error", 0, None),  # latest run is error -> should appear in failed_dates_in_window
+        (d3, "partial", 20, 9),
+        (d3, "ok", 31, 15),  # latest non-null fields = 15
+        (d3, "empty", 0, None),  # trailing NULL fields must not overwrite last_field_count
+        (d4, "empty", 0, None),  # empty counts toward last_synced_date
+        (d5, "error", 0, None),  # error does not advance last_synced_date
+        (None, "ok", 1, 5),  # NULL date must be ignored safely
+    ]
+    for idx, (date, status, succeeded, fields) in enumerate(rows):
+        storage.record_sync_run(
+            conn,
+            provider="synthetic",
+            started_at=f"t{idx}a",
+            finished_at=f"t{idx}b",
+            date=date,
+            total=31,
+            succeeded=succeeded,
+            status=status,
+            fields=fields,
+        )
+
+    def explain(sql: str, params: tuple = ()) -> list[str]:
+        return [
+            str(r["detail"])
+            for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+        ]
+
+    plans = {
+        "last_field_count": explain(
+            "SELECT fields FROM sync_runs WHERE date = ? AND fields IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (d3,),
+        ),
+        "last_synced_date": explain(
+            "SELECT MAX(date) AS d FROM sync_runs "
+            "WHERE status IN ('ok', 'partial', 'empty') AND date IS NOT NULL",
+        ),
+        "failed_dates_in_window": explain(
+            "SELECT r.date FROM sync_runs r "
+            "JOIN (SELECT date, MAX(id) AS max_id FROM sync_runs "
+            "      WHERE date IS NOT NULL AND date >= ? AND date <= ? GROUP BY date) latest "
+            "  ON r.id = latest.max_id "
+            "WHERE r.status = 'error' ORDER BY r.date",
+            (d1, d5),
+        ),
+    }
+
+    for name, details in plans.items():
+        joined = " | ".join(details)
+        assert "idx_sync_runs_date_id" in joined, f"{name} did not use index: {joined}"
+        assert "SCAN sync_runs" not in joined, f"{name} still scans sync_runs: {joined}"
+        assert "USE TEMP B-TREE FOR GROUP BY" not in joined, f"{name} uses temp B-tree: {joined}"
+
+    assert storage.last_field_count(conn, d1) == 14
+    assert storage.last_field_count(conn, d2) == 12
+    assert storage.last_field_count(conn, d3) == 15
+    assert storage.last_field_count(conn, d4) is None
+    assert storage.last_synced_date(conn) == d4
+    assert storage.failed_dates_in_window(conn, d1, d5) == [d2, d5]
+    assert storage.failed_dates_in_window(conn, d1, d4) == [d2]
+
+
 def test_export_all(conn):
     _store_synthetic_days(conn, [DAY])
     payload = storage.export_all(conn)

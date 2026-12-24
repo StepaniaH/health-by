@@ -14,7 +14,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 MIGRATIONS: list[tuple[int, str]] = [
     (
@@ -167,6 +167,13 @@ MIGRATIONS: list[tuple[int, str]] = [
         """
         -- v0.0.3 removed the built-in demo provider; migrate persisted v0.0.2 settings cleanly.
         UPDATE settings SET value = '"google-health"' WHERE key = 'provider' AND value = '"demo"';
+        """,
+    ),
+    (
+        10,
+        """
+        -- Accelerate date/id lookups and grouped window queries on sync_runs.
+        CREATE INDEX IF NOT EXISTS idx_sync_runs_date_id ON sync_runs (date, id);
         """,
     ),
 
