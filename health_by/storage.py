@@ -132,9 +132,17 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+def _dumps_json_safe(value: Any, *, separators: tuple[str, str] | None = None) -> str:
+    """优先直接序列化，仅在遇到 NaN / ±Infinity 时回退到 json_safe()。"""
+    try:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=separators)
+    except ValueError:
+        return json.dumps(json_safe(value), ensure_ascii=False, allow_nan=False, separators=separators)
+
+
 def encode_raw_payload(payload: Any) -> bytes:
     """将原始载荷压缩为 zlib BLOB，大幅降低逐日窗口留档的磁盘占用。"""
-    encoded = json.dumps(json_safe(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    encoded = _dumps_json_safe(payload, separators=(",", ":")).encode("utf-8")
     return zlib.compress(encoded, level=6)
 
 
@@ -230,7 +238,7 @@ def replace_normalized_day(
     with conn:
         conn.execute(
             "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
-            (day.date, day.source, day.generated_at, json.dumps(json_safe(day.to_dict()), ensure_ascii=False)),
+            (day.date, day.source, day.generated_at, _dumps_json_safe(day.to_dict())),
         )
         conn.execute("DELETE FROM daily_metrics WHERE date = ?", (day.date,))
         for metric, value in metric_values(day).items():
@@ -271,7 +279,7 @@ def store_day(
                 merged = incoming
         conn.execute(
             "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
-            (day.date, day.source, day.generated_at, json.dumps(json_safe(merged), ensure_ascii=False)),
+            (day.date, day.source, day.generated_at, _dumps_json_safe(merged)),
         )
         # 同源保留缺失指标；跨源或显式覆盖必须清除旧指标，不能把旧值当成新数据。
         if should_replace:
@@ -519,7 +527,7 @@ def iter_export_json(conn: sqlite3.Connection) -> Iterator[str]:
         first = False
         yield json.dumps(row["date"], ensure_ascii=False)
         yield ":"
-        yield json.dumps(json_safe(json.loads(row["data"])), ensure_ascii=False)
+        yield _dumps_json_safe(json.loads(row["data"]))
     yield '},"raw_days":{'
     first = True
     for row in conn.execute("SELECT date, payload FROM raw_days ORDER BY date"):
@@ -528,7 +536,7 @@ def iter_export_json(conn: sqlite3.Connection) -> Iterator[str]:
         first = False
         yield json.dumps(row["date"], ensure_ascii=False)
         yield ":"
-        yield json.dumps(json_safe(decode_raw_payload(row["payload"])), ensure_ascii=False)
+        yield _dumps_json_safe(decode_raw_payload(row["payload"]))
     yield '},"sync_runs":'
     yield json.dumps(list_sync_runs(conn, limit=50), ensure_ascii=False)
     yield ',"ai_analyses":['

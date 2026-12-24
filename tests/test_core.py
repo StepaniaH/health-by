@@ -141,6 +141,144 @@ def test_day_snapshot_serializable():
     assert "2026-10-15" in blob
 
 
+def test_day_snapshot_to_dict_matches_asdict_and_copies_containers():
+    """显式 to_dict() 必须与 dataclasses.asdict() 键值、顺序完全一致，且隔离可变容器。"""
+    from dataclasses import asdict
+    from health_by.models import (
+        ActivityDay,
+        BodyDay,
+        Coverage,
+        Device,
+        HealthAlerts,
+        HeartDay,
+        Profile,
+        SleepSession,
+        StageSegment,
+        TimePoint,
+        Workout,
+    )
+
+    minimal = DaySnapshot(date="2026-10-15", source="synthetic", generated_at="2026-10-15T00:00:00Z")
+    assert minimal.to_dict() == asdict(minimal)
+    assert json.dumps(minimal.to_dict(), ensure_ascii=False) == json.dumps(asdict(minimal), ensure_ascii=False)
+
+    full = DaySnapshot(
+        date="2026-10-15",
+        source="google-health",
+        generated_at="2026-10-15T12:00:00Z",
+        profile=Profile(
+            display_name="Alice",
+            avatar_url="https://example.com/a.png",
+            member_since="2022-01-01",
+            timezone="Asia/Shanghai",
+        ),
+        device=Device(
+            id="dev-1",
+            name="Charge 6",
+            type="TRACKER",
+            battery="High",
+            battery_level=88,
+            last_sync_time="2026-10-15T11:55:00Z",
+            features=["HR", "SPO2"],
+        ),
+        activity=ActivityDay(
+            steps=9876,
+            calories_out=2234.5,
+            distance_km=7.42,
+            floors=12,
+            active_minutes=54,
+            light_active_minutes=140,
+            moderate_active_minutes=32,
+            vigorous_active_minutes=22,
+            zone_minutes=76,
+            sedentary_minutes=610.0,
+            steps_intraday=[TimePoint("08:00", 120.0), TimePoint("08:01", 85.0)],
+        ),
+        heart=HeartDay(
+            resting_hr=56,
+            hr_min=48.0,
+            hr_max=162.0,
+            hr_avg=68.4,
+            hr_intraday=[TimePoint("08:00", 72.0), TimePoint("08:01", 75.0)],
+            hrv_ms=48.5,
+            hrv_deep_rmssd_ms=54.2,
+            hrv_entropy=1.32,
+            non_rem_hr=52.1,
+            spo2=97.5,
+            spo2_min=94.0,
+            spo2_max=99.0,
+            breathing_rate=14.2,
+            skin_temp_delta_c=-0.15,
+            skin_temp_nightly_c=33.8,
+            skin_temp_baseline_c=33.95,
+            skin_temp_stddev_30d_c=0.22,
+            core_temp_c=36.6,
+            vo2max=45.0,
+        ),
+        sleep=SleepSession(
+            is_main=True,
+            start_time="2026-10-14T23:10:00",
+            end_time="2026-10-15T06:50:00",
+            total_minutes=420,
+            time_in_bed_minutes=460,
+            efficiency=91,
+            minutes_awake=40,
+            minutes_to_fall_asleep=12,
+            minutes_after_wake_up=5,
+            stages={"deep": 90, "light": 220, "rem": 110, "wake": 40},
+            stage_timeline=[
+                StageSegment("23:10", "23:45", "light"),
+                StageSegment("23:45", "00:30", "deep"),
+            ],
+        ),
+        naps_minutes=25,
+        naps_count=1,
+        body=BodyDay(weight_kg=64.2, body_fat_pct=18.5, water_ml=1800, calories_in=1950.0),
+        workouts=[
+            Workout(
+                name="Run",
+                start_time="2026-10-15T07:30:00",
+                duration_minutes=35.0,
+                calories=380.0,
+                distance_km=6.2,
+                average_hr=148.0,
+                steps=5800.0,
+                zone_minutes={"light": 5.0, "moderate": 12.0, "vigorous": 15.0, "peak": 3.0},
+            ),
+            Workout(name="Walk", duration_minutes=20.0, zone_minutes=None),
+        ],
+        alerts=HealthAlerts(
+            irregular_rhythm_alerts=0,
+            ecg_readings=[{"ts": "2026-10-15T09:00:00Z", "classification": "NORMAL_SINUS_RHYTHM"}],
+        ),
+        coverage=Coverage(
+            endpoint_count=10,
+            success_count=9,
+            errors=[{"key": "vo2max", "message": "timeout", "status": 504}],
+        ),
+    )
+
+    as_dict = full.to_dict()
+    expected = asdict(full)
+    assert as_dict == expected
+    assert json.dumps(as_dict, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False)
+
+    # 修改返回字典中的可变容器不应影响原 DaySnapshot
+    as_dict["device"]["features"].append("MUTATED")
+    as_dict["sleep"]["stages"]["deep"] = -1
+    as_dict["workouts"][0]["zone_minutes"]["peak"] = -1.0
+    as_dict["alerts"]["ecg_readings"][0]["classification"] = "MUTATED"
+    as_dict["alerts"]["ecg_readings"].append({"extra": True})
+    as_dict["coverage"]["errors"][0]["status"] = 999
+    as_dict["coverage"]["errors"].append({"extra": True})
+
+    assert full.device.features == ["HR", "SPO2"]
+    assert full.sleep.stages["deep"] == 90
+    assert full.workouts[0].zone_minutes["peak"] == 3.0
+    assert full.alerts.ecg_readings == [{"ts": "2026-10-15T09:00:00Z", "classification": "NORMAL_SINUS_RHYTHM"}]
+    assert full.coverage.errors == [{"key": "vo2max", "message": "timeout", "status": 504}]
+
+
 def _build_legacy_database(db_path, version: int):
     """手工把一个库建到指定的旧版本，模拟「已经在用、还没升级」的库。"""
     from health_by.db import MIGRATIONS
