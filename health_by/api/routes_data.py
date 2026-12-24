@@ -61,6 +61,7 @@ def summary(request: Request, date: str | None = None) -> dict:
     conn_lock = request.app.state.conn_lock
     coverage_snapshot = request.app.state.coverage_snapshot
     analysis_days = max(SUMMARY_TREND_DAYS, metrics.BASELINE_WINDOW_DAYS + 8)
+    window_days = max(analysis_days, reliability.WINDOW_DAYS)
     with conn_lock:
         selected = _validate_date(date) if date else (storage.latest_day_date(conn) or iso_today())
         day = storage.get_day(conn, selected)
@@ -68,15 +69,16 @@ def summary(request: Request, date: str | None = None) -> dict:
             raise HTTPException(status_code=404, detail=t("server.api.app.summary.88f07f765", selected=selected))
         cov = coverage_snapshot()
         settings = storage.load_settings(conn)
-        analysis_trends = storage.get_trends(conn, selected, analysis_days)
-        history = storage.get_day_window(conn, selected, reliability.WINDOW_DAYS)
+        all_trends = storage.get_trends(conn, selected, window_days)
     day = _derive_activity(day)
     day = {**day, "coverage": {**(day.get("coverage") or {}), **cov}}
+    analysis_start = shift_iso(selected, -(analysis_days - 1))
+    analysis_trends = [point for point in all_trends if point["date"] >= analysis_start]
     trend_start = shift_iso(selected, -(SUMMARY_TREND_DAYS - 1))
     trends = [point for point in analysis_trends if point["date"] >= trend_start]
     readings = [
-        (point["date"], {key: metrics.to_float(value) for key, value in analysis.comparison_values(point).items()})
-        for point in history
+        (point["date"], {key: metrics.to_float(point.get(key)) for key in analysis.COMPARISON_FIELDS})
+        for point in all_trends
     ]
     current = {key: metrics.to_float(value) for key, value in analysis.comparison_values(day).items()}
     assessment = reliability.assess(readings, selected, current)

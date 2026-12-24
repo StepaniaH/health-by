@@ -278,6 +278,97 @@ def test_summary_reliability_uses_normalized_days_and_keeps_behavior_daily(app, 
     assert basis["weeks"]["spo2"] == 0 and basis["mean_days_per_week"]["spo2"] is None
 
 
+def test_summary_does_not_call_get_day_window(app, client, monkeypatch):
+    from health_by.models import ActivityDay, DaySnapshot, HeartDay, SleepSession
+    from health_by.providers.base import RawDay
+
+    for index in range(56):
+        selected = shift_iso(DAY, index - 55)
+        snapshot = DaySnapshot(
+            selected,
+            "synthetic",
+            "2024-01-01T00:00:00Z",
+            activity=ActivityDay(steps=2000 + (index % 7) * 600),
+            heart=HeartDay(hrv_ms=31 + (index % 7) * 4, resting_hr=60 + index // 7),
+            sleep=SleepSession(total_minutes=410 + (index % 5) * 15),
+        )
+        storage.store_day(app.state.conn, snapshot, RawDay(selected, "synthetic", snapshot.generated_at, {}))
+
+    def unexpected_day_window(*args, **kwargs):
+        pytest.fail("GET /api/v1/summary must not call storage.get_day_window")
+
+    monkeypatch.setattr(storage, "get_day_window", unexpected_day_window)
+    response = client.get("/api/v1/summary", params={"date": DAY})
+    assert response.status_code == 200
+    data = response.json()["analysis"]
+    assert data["reliability"]["hrv_ms"] is not None
+    assert data["display_mode"]["hrv_ms"] == "rolling7"
+    assert data["display_values"]["hrv_ms"] == 43
+    assert data["reliability_basis"]["window_days"] == 56
+
+
+def test_summary_reliability_matches_day_window_across_56_days_with_missing_metrics(app, client):
+    from health_by import analysis, metrics, reliability
+    from health_by.api.common import SUMMARY_TREND_DAYS, _derive_activity
+    from health_by.models import ActivityDay, DaySnapshot, HeartDay, SleepSession
+    from health_by.providers.base import RawDay
+
+    for index in range(56):
+        selected = shift_iso(DAY, index - 55)
+        if index in (4, 19, 41):
+            # All seven comparison metrics are None (no rows in daily_metrics).
+            snapshot = DaySnapshot(selected, "synthetic", "2024-01-01T00:00:00Z")
+        else:
+            snapshot = DaySnapshot(
+                selected,
+                "synthetic",
+                "2024-01-01T00:00:00Z",
+                activity=ActivityDay(steps=None if index % 11 == 0 else 4000 + (index % 7) * 500),
+                heart=HeartDay(
+                    resting_hr=None if index % 13 == 0 else 58 + index // 7,
+                    hrv_ms=None if index < 10 else 30.0 + (index % 7) * 4.5,
+                    breathing_rate=None if index % 9 == 0 else 14.0 + (index % 4) * 0.4,
+                    spo2=None if index % 8 == 0 else 97.2 + (index % 3) * 0.3,
+                    skin_temp_delta_c=None if index < 30 else round(-0.2 + (index % 5) * 0.1, 2),
+                ),
+                sleep=None if index % 10 == 0 else SleepSession(total_minutes=400 + (index % 6) * 18),
+            )
+        storage.store_day(app.state.conn, snapshot, RawDay(selected, "synthetic", snapshot.generated_at, {}))
+
+    response = client.get("/api/v1/summary", params={"date": DAY})
+    assert response.status_code == 200
+    payload = response.json()
+
+    # Recompute expected output via the legacy get_day_window + get_trends(analysis_days) path.
+    conn = app.state.conn
+    analysis_days = max(SUMMARY_TREND_DAYS, metrics.BASELINE_WINDOW_DAYS + 8)
+    day = _derive_activity(storage.get_day(conn, DAY))
+    day = {**day, "coverage": {**(day.get("coverage") or {}), **app.state.coverage_snapshot()}}
+    settings = storage.load_settings(conn)
+    expected_analysis_trends = storage.get_trends(conn, DAY, analysis_days)
+    trend_start = shift_iso(DAY, -(SUMMARY_TREND_DAYS - 1))
+    expected_trends = [point for point in expected_analysis_trends if point["date"] >= trend_start]
+    history = storage.get_day_window(conn, DAY, reliability.WINDOW_DAYS)
+    legacy_readings = [
+        (point["date"], {key: metrics.to_float(value) for key, value in analysis.comparison_values(point).items()})
+        for point in history
+    ]
+    current = {key: metrics.to_float(value) for key, value in analysis.comparison_values(day).items()}
+    expected_assessment = reliability.assess(legacy_readings, DAY, current)
+    expected_analysis = analysis.build_analysis(
+        day,
+        expected_analysis_trends,
+        settings.get("goals") or {},
+        display_values=expected_assessment["display_values"],
+        display_modes=expected_assessment["display_mode"],
+    )
+    expected_analysis.update(expected_assessment)
+
+    assert payload["trends"] == expected_trends
+    assert payload["analysis"] == expected_analysis
+    assert payload["analysis"]["reliability"] == expected_assessment["reliability"]
+
+
 # ---------- 同步 ----------
 
 
