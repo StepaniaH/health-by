@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 SLEEP_STAGES = ("deep", "light", "rem", "wake")
 
@@ -174,7 +174,142 @@ class DaySnapshot:
     coverage: Coverage = field(default_factory=Coverage)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        profile = self.profile
+        device = self.device
+        activity = self.activity
+        heart = self.heart
+        sleep = self.sleep
+        body = self.body
+        alerts = self.alerts
+        coverage = self.coverage
+        return {
+            "date": self.date,
+            "source": self.source,
+            "generated_at": self.generated_at,
+            "profile": (
+                None
+                if profile is None
+                else {
+                    "display_name": profile.display_name,
+                    "avatar_url": profile.avatar_url,
+                    "member_since": profile.member_since,
+                    "timezone": profile.timezone,
+                }
+            ),
+            "device": (
+                None
+                if device is None
+                else {
+                    "id": device.id,
+                    "name": device.name,
+                    "type": device.type,
+                    "battery": device.battery,
+                    "battery_level": device.battery_level,
+                    "last_sync_time": device.last_sync_time,
+                    "features": list(device.features),
+                }
+            ),
+            "activity": {
+                "steps": activity.steps,
+                "calories_out": activity.calories_out,
+                "distance_km": activity.distance_km,
+                "floors": activity.floors,
+                "active_minutes": activity.active_minutes,
+                "light_active_minutes": activity.light_active_minutes,
+                "moderate_active_minutes": activity.moderate_active_minutes,
+                "vigorous_active_minutes": activity.vigorous_active_minutes,
+                "zone_minutes": activity.zone_minutes,
+                "sedentary_minutes": activity.sedentary_minutes,
+                "steps_intraday": [
+                    {"time": point.time, "value": point.value}
+                    for point in activity.steps_intraday
+                ],
+            },
+            "heart": {
+                "resting_hr": heart.resting_hr,
+                "hr_min": heart.hr_min,
+                "hr_max": heart.hr_max,
+                "hr_avg": heart.hr_avg,
+                "hr_intraday": [
+                    {"time": point.time, "value": point.value}
+                    for point in heart.hr_intraday
+                ],
+                "hrv_ms": heart.hrv_ms,
+                "hrv_deep_rmssd_ms": heart.hrv_deep_rmssd_ms,
+                "hrv_entropy": heart.hrv_entropy,
+                "non_rem_hr": heart.non_rem_hr,
+                "spo2": heart.spo2,
+                "spo2_min": heart.spo2_min,
+                "spo2_max": heart.spo2_max,
+                "breathing_rate": heart.breathing_rate,
+                "skin_temp_delta_c": heart.skin_temp_delta_c,
+                "skin_temp_nightly_c": heart.skin_temp_nightly_c,
+                "skin_temp_baseline_c": heart.skin_temp_baseline_c,
+                "skin_temp_stddev_30d_c": heart.skin_temp_stddev_30d_c,
+                "core_temp_c": heart.core_temp_c,
+                "vo2max": heart.vo2max,
+            },
+            "sleep": (
+                None
+                if sleep is None
+                else {
+                    "is_main": sleep.is_main,
+                    "start_time": sleep.start_time,
+                    "end_time": sleep.end_time,
+                    "total_minutes": sleep.total_minutes,
+                    "time_in_bed_minutes": sleep.time_in_bed_minutes,
+                    "efficiency": sleep.efficiency,
+                    "minutes_awake": sleep.minutes_awake,
+                    "minutes_to_fall_asleep": sleep.minutes_to_fall_asleep,
+                    "minutes_after_wake_up": sleep.minutes_after_wake_up,
+                    "stages": dict(sleep.stages),
+                    "stage_timeline": [
+                        {"start": seg.start, "end": seg.end, "stage": seg.stage}
+                        for seg in sleep.stage_timeline
+                    ],
+                }
+            ),
+            "naps_minutes": self.naps_minutes,
+            "naps_count": self.naps_count,
+            "body": {
+                "weight_kg": body.weight_kg,
+                "body_fat_pct": body.body_fat_pct,
+                "water_ml": body.water_ml,
+                "calories_in": body.calories_in,
+            },
+            "workouts": [
+                {
+                    "name": workout.name,
+                    "start_time": workout.start_time,
+                    "duration_minutes": workout.duration_minutes,
+                    "calories": workout.calories,
+                    "distance_km": workout.distance_km,
+                    "average_hr": workout.average_hr,
+                    "steps": workout.steps,
+                    "zone_minutes": (
+                        None
+                        if workout.zone_minutes is None
+                        else dict(workout.zone_minutes)
+                    ),
+                }
+                for workout in self.workouts
+            ],
+            "alerts": {
+                "irregular_rhythm_alerts": alerts.irregular_rhythm_alerts,
+                "ecg_readings": [
+                    dict(item) if isinstance(item, dict) else item
+                    for item in alerts.ecg_readings
+                ],
+            },
+            "coverage": {
+                "endpoint_count": coverage.endpoint_count,
+                "success_count": coverage.success_count,
+                "errors": [
+                    dict(item) if isinstance(item, dict) else item
+                    for item in coverage.errors
+                ],
+            },
+        }
 
 
 def metric_values(day: DaySnapshot) -> dict[str, float]:

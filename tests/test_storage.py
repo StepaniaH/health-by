@@ -317,3 +317,80 @@ def test_recovered_resync_clears_stale_coverage_errors_and_empty_raw_indexed_onc
     monkeypatch.setattr(storage, "decode_raw_payload", spy_decode)
     assert cov_module.index_raw_dates(conn) == 0
     assert decode_calls == []
+
+
+def test_fast_path_json_byte_parity_and_non_finite_fallback(conn):
+    """快路径序列化与旧 json_safe + asdict 产物字节一致，且 NaN/+Inf/-Inf 均回退为 null。"""
+    import dataclasses
+    import zlib
+
+    provider = SyntheticProvider()
+    raw = provider.fetch_raw(DAY)
+    day = provider.translate(raw)
+
+    # 1. 正常有限值：归一化 JSON 与压缩原始载荷逐字节一致
+    expected_norm_json = json.dumps(storage.json_safe(dataclasses.asdict(day)), ensure_ascii=False)
+    expected_raw_bytes = zlib.compress(
+        json.dumps(storage.json_safe(raw.payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        level=6,
+    )
+
+    storage.store_day(conn, day, raw)
+    stored_norm_json = conn.execute("SELECT data FROM days WHERE date = ?", (DAY,)).fetchone()["data"]
+    stored_raw_bytes = conn.execute("SELECT payload FROM raw_days WHERE date = ?", (DAY,)).fetchone()["payload"]
+    assert stored_norm_json == expected_norm_json
+    assert stored_raw_bytes == expected_raw_bytes
+
+    storage.replace_normalized_day(conn, day)
+    replaced_norm_json = conn.execute("SELECT data FROM days WHERE date = ?", (DAY,)).fetchone()["data"]
+    assert replaced_norm_json == expected_norm_json
+
+    # 2. encode_raw_payload 对 NaN / +Inf / -Inf 回退为 null，且字节与基准一致
+    dirty_raw = {"nan": float("nan"), "pos_inf": float("inf"), "neg_inf": float("-inf"), "ok": 42.5}
+    encoded_dirty = storage.encode_raw_payload(dirty_raw)
+    expected_dirty = zlib.compress(
+        json.dumps(storage.json_safe(dirty_raw), ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        level=6,
+    )
+    assert encoded_dirty == expected_dirty
+    assert storage.decode_raw_payload(encoded_dirty) == {
+        "nan": None,
+        "pos_inf": None,
+        "neg_inf": None,
+        "ok": 42.5,
+    }
+
+    # 3. store_day / replace_normalized_day 对 NaN / +Inf / -Inf 回退为 null
+    dirty_day = provider.translate(raw)
+    dirty_day.heart.hr_min = float("nan")
+    dirty_day.heart.hr_max = float("inf")
+    dirty_day.heart.hr_avg = float("-inf")
+    storage.store_day(conn, dirty_day, RawDay(DAY, raw.source, raw.generated_at, dirty_raw), replace=True)
+    stored_dirty = conn.execute("SELECT data FROM days WHERE date = ?", (DAY,)).fetchone()["data"]
+    assert "NaN" not in stored_dirty and "Infinity" not in stored_dirty
+    loaded_dirty = json.loads(stored_dirty)
+    assert loaded_dirty["heart"]["hr_min"] is None
+    assert loaded_dirty["heart"]["hr_max"] is None
+    assert loaded_dirty["heart"]["hr_avg"] is None
+
+    storage.replace_normalized_day(conn, dirty_day)
+    replaced_dirty = conn.execute("SELECT data FROM days WHERE date = ?", (DAY,)).fetchone()["data"]
+    assert replaced_dirty == stored_dirty
+
+    # 4. iter_export_json 遇到历史遗留的非有限 JSON 也能安全回退为 null
+    legacy_date = shift_iso(DAY, -2)
+    conn.execute(
+        "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
+        (legacy_date, "synthetic", "2026-10-13T00:00:00Z", '{"a": NaN, "b": Infinity, "c": -Infinity, "d": 1}'),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO raw_days (date, source, fetched_at, payload) VALUES (?, ?, ?, ?)",
+        (legacy_date, "synthetic", "2026-10-13T00:00:00Z", '{"x": NaN, "y": Infinity, "z": -Infinity}'),
+    )
+    conn.commit()
+    exported_text = "".join(storage.iter_export_json(conn))
+    assert "NaN" not in exported_text and "Infinity" not in exported_text
+    exported = json.loads(exported_text)
+    assert exported["days"][legacy_date] == {"a": None, "b": None, "c": None, "d": 1}
+    assert exported["raw_days"][legacy_date] == {"x": None, "y": None, "z": None}
+
