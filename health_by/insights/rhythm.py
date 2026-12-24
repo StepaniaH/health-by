@@ -9,11 +9,18 @@ from health_by import metrics
 from .common import MIN_SRI_PAIRS, RHYTHM_WINDOW_DAYS, _days_in_calendar_window
 
 
-def _rhythm(days: list[dict]) -> dict[str, Any]:
+def _rhythm(
+    days: list[dict],
+    *,
+    steps_hourly: dict[str, list[float | None]] | None = None,
+) -> dict[str, Any]:
     recent = _days_in_calendar_window(days, metrics.BASELINE_WINDOW_DAYS)
     timing = metrics.sleep_timing(recent)
     skipped = metrics.sri(_days_in_calendar_window(days, RHYTHM_WINDOW_DAYS + 1))
-    hourly = metrics.hourly_activity(_days_in_calendar_window(days, RHYTHM_WINDOW_DAYS))
+    hourly = metrics.hourly_activity(
+        _days_in_calendar_window(days, RHYTHM_WINDOW_DAYS),
+        steps_hourly=steps_hourly,
+    )
     cos = metrics.cosinor(hourly)
     enough_pairs = skipped["pairs"] >= MIN_SRI_PAIRS
     return {

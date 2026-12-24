@@ -524,3 +524,68 @@ def test_near_goal_ratio_sparse_achievements_window_and_unrounded_corr_cutoff():
     pair = next(c for c in candidates if c["x"] == "sleep_minutes" and c["y"] == "hrv_ms")
     assert pair["r"] == round(target_r, 3)
     assert pair["survives_correction"] is False
+
+
+def test_insights_steps_hourly_matches_full_intraday_1440_points(conn):
+    """精简窗口 + day_intraday.steps_hourly 与完整 1,440 点内存快照产出完全一致的 insights JSON。"""
+    from health_by import storage
+    from health_by.models import ActivityDay, DaySnapshot, HeartDay, SleepSession, TimePoint
+    from health_by.providers.base import RawDay
+    from health_by.util import iso_range
+
+    end = "2026-06-30"
+    dates = iso_range(end, 35)
+    with conn:
+        for idx, iso in enumerate(dates):
+            step_pts = [
+                TimePoint(
+                    f"{m // 60:02d}:{m % 60:02d}",
+                    0.0 if m // 60 == 2 else float(((m + idx) % 13) + 1),
+                )
+                for m in range(1440)
+                if m // 60 != 3  # 03 时缺测，02 时为 0 步
+            ]
+            hr_pts = [TimePoint(f"{m // 60:02d}:{m % 60:02d}", float(58 + (m % 30))) for m in range(1440)]
+            snap = DaySnapshot(
+                date=iso,
+                source="google-health",
+                generated_at="2026-06-30T00:00:00Z",
+                activity=ActivityDay(steps=8500 + idx * 10, active_minutes=45, steps_intraday=step_pts),
+                heart=HeartDay(resting_hr=56, hrv_ms=52.0, hr_intraday=hr_pts),
+                sleep=SleepSession(
+                    total_minutes=440,
+                    efficiency=90,
+                    start_time=f"{iso}T23:00:00+00:00",
+                    end_time=f"{iso}T06:20:00+00:00",
+                ),
+            )
+            storage.store_day(conn, snap, RawDay(iso, "google-health", snap.generated_at, {}), commit=False)
+
+    compact_history = storage.get_day_window(conn, end, 35)
+    steps_hourly = storage.get_steps_hourly_window(conn, end, 35)
+    compact_window = [d for d in compact_history if d["date"] >= dates[-14]]
+
+    full_history = [storage.get_day(conn, iso) for iso in dates]
+    full_window = full_history[-14:]
+
+    goals = {"steps": 8000, "sleep_minutes": 480}
+    from_hourly = build_insights(
+        compact_window,
+        goals,
+        end_date=end,
+        window_days=14,
+        history_days=compact_history,
+        steps_hourly=steps_hourly,
+    )
+    from_full = build_insights(
+        full_window,
+        goals,
+        end_date=end,
+        window_days=14,
+        history_days=full_history,
+    )
+    assert from_hourly == from_full
+    assert from_hourly["heatmap"][0][2] == 0
+    assert from_hourly["heatmap"][0][3] is None
+    assert from_hourly["rhythm"]["hourly"][2] == 0
+    assert from_hourly["rhythm"]["hourly"][3] is None

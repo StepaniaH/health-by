@@ -112,7 +112,9 @@ def insights(request: Request, date: str | None = None, days: int = 30, include_
     window = max(7, min(90, days))
     with conn_lock:
         selected = _validate_date(date) if date else (storage.latest_day_date(conn) or iso_today())
-        history = storage.get_day_window(conn, selected, window + metrics.BASELINE_WINDOW_DAYS + 7)
+        lookback_days = window + metrics.BASELINE_WINDOW_DAYS + 7
+        history = storage.get_day_window(conn, selected, lookback_days)
+        steps_hourly = storage.get_steps_hourly_window(conn, selected, lookback_days)
         settings = storage.load_settings(conn)
     window_start = shift_iso(selected, -(window - 1))
     window_days = [item for item in history if str(item.get("date") or "") >= window_start]
@@ -123,6 +125,7 @@ def insights(request: Request, date: str | None = None, days: int = 30, include_
         window_days=window,
         include_hidden=bool(include_hidden),
         history_days=history,
+        steps_hourly=steps_hourly,
     )
 
 

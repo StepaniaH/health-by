@@ -531,16 +531,14 @@ class AIService:
                     raise AIError(t('server.ai.service.analyze.6c67281f1'))
                 if not force and (cached := self._cached(conn, start, end, settings)) is not None:
                     return cached
-                span = (date_type.fromisoformat(end) - date_type.fromisoformat(start)).days + 1
-                days = storage.get_day_window(conn, end, span)
-                if not days:
-                    raise AIError(t('server.ai.service.analyze.ba27bfcba'), 404)
-                client = self._client(conn, settings, start_date=start, end_date=end)
                 goals = settings.get("goals") or {}
                 if start == end:
-                    day = storage.get_day(conn, end)
                     history_lookback = storage.get_day_window(conn, end, 30 + metrics.BASELINE_WINDOW_DAYS + 7)
-                    cutoff_30 = shift_iso(end, -29) if len(history_lookback) else ""
+                    day = next((item for item in reversed(history_lookback) if item.get("date") == end), None)
+                    if day is None:
+                        raise AIError(t('server.ai.service.analyze.ba27bfcba'), 404)
+                    client = self._client(conn, settings, start_date=start, end_date=end)
+                    cutoff_30 = shift_iso(end, -29)
                     history = [item for item in history_lookback if str(item.get("date") or "") >= cutoff_30]
                     trends = storage.get_trends(conn, end, metrics.BASELINE_WINDOW_DAYS + 8)
                     payload = build_payload(
@@ -557,6 +555,11 @@ class AIService:
                         history=history_lookback,
                     )
                 else:
+                    span = (date_type.fromisoformat(end) - date_type.fromisoformat(start)).days + 1
+                    days = storage.get_day_window(conn, end, span)
+                    if not days:
+                        raise AIError(t('server.ai.service.analyze.ba27bfcba'), 404)
+                    client = self._client(conn, settings, start_date=start, end_date=end)
                     payload = build_window_payload(days, goals, start, end)
                 audit = payload_audit(payload)
                 with conn:
