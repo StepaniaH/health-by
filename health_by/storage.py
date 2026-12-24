@@ -150,21 +150,33 @@ def is_compressed_raw_payload(stored: Any) -> bool:
         return False
 
 
-def decode_raw_payload(stored: str | bytes | bytearray | memoryview) -> Any:
-    """透明解码 zlib BLOB、zlib+b64 字符串或历史未压缩 JSON 文本。"""
+def decode_raw_payload_text(stored: str | bytes | bytearray | memoryview) -> str:
+    """透明解出 zlib BLOB、zlib+b64 字符串或历史未压缩 JSON 文本为 UTF-8 字符串。"""
     if isinstance(stored, (bytes, bytearray, memoryview)):
         raw_bytes = bytes(stored)
         try:
             raw_bytes = zlib.decompress(raw_bytes)
         except zlib.error:
             pass
-        return json.loads(raw_bytes.decode("utf-8"))
+        return raw_bytes.decode("utf-8")
     if isinstance(stored, str):
         if stored.startswith("zlib+b64:"):
             raw_bytes = zlib.decompress(base64.b64decode(stored[9:]))
-            return json.loads(raw_bytes.decode("utf-8"))
-        return json.loads(stored)
+            return raw_bytes.decode("utf-8")
+        return stored
     raise ValueError(f"Unsupported raw payload type: {type(stored).__name__}")
+
+
+def decode_raw_payload(stored: str | bytes | bytearray | memoryview) -> Any:
+    """透明解码 zlib BLOB、zlib+b64 字符串或历史未压缩 JSON 文本。"""
+    return json.loads(decode_raw_payload_text(stored))
+
+
+def _safe_json_text(text: str) -> str:
+    """直接透传已落库的 JSON 文本；若含非有限浮点数标记，则回退到 json_safe 重编码。"""
+    if "NaN" in text or "Infinity" in text:
+        return json.dumps(json_safe(json.loads(text)), ensure_ascii=False)
+    return text
 
 
 def compress_raw_days(
@@ -519,7 +531,7 @@ def iter_export_json(conn: sqlite3.Connection) -> Iterator[str]:
         first = False
         yield json.dumps(row["date"], ensure_ascii=False)
         yield ":"
-        yield json.dumps(json_safe(json.loads(row["data"])), ensure_ascii=False)
+        yield _safe_json_text(row["data"])
     yield '},"raw_days":{'
     first = True
     for row in conn.execute("SELECT date, payload FROM raw_days ORDER BY date"):
@@ -528,7 +540,7 @@ def iter_export_json(conn: sqlite3.Connection) -> Iterator[str]:
         first = False
         yield json.dumps(row["date"], ensure_ascii=False)
         yield ":"
-        yield json.dumps(json_safe(decode_raw_payload(row["payload"])), ensure_ascii=False)
+        yield _safe_json_text(decode_raw_payload_text(row["payload"]))
     yield '},"sync_runs":'
     yield json.dumps(list_sync_runs(conn, limit=50), ensure_ascii=False)
     yield ',"ai_analyses":['
