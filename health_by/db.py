@@ -8,13 +8,16 @@ from __future__ import annotations
 
 from health_by.i18n import t
 
+import json
 import logging
+import math
 import os
 import re
 import sqlite3
 from pathlib import Path
+from typing import Any, Callable
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 MIGRATIONS: list[tuple[int, str]] = [
     (
@@ -169,8 +172,92 @@ MIGRATIONS: list[tuple[int, str]] = [
         UPDATE settings SET value = '"google-health"' WHERE key = 'provider' AND value = '"demo"';
         """,
     ),
+    (
+        10,
+        """
+        -- 将分钟级心率/步数数组拆出 days.data，降低窗口查询反序列化开销并预聚合 24 小时步数。
+        CREATE TABLE IF NOT EXISTS day_intraday (
+            date           TEXT PRIMARY KEY,
+            hr_intraday    TEXT NOT NULL DEFAULT '[]',
+            steps_intraday TEXT NOT NULL DEFAULT '[]',
+            steps_hourly   TEXT NOT NULL DEFAULT '[]'
+        );
+        """,
+    ),
 
 ]
+
+
+def _json_safe_value(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _json_safe_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_value(item) for item in value]
+    return value
+
+
+def _backfill_day_intraday(conn: sqlite3.Connection) -> None:
+    """将已有 days.data 中的 hr_intraday / steps_intraday 迁移至 day_intraday 并重写精简快照。"""
+    from health_by.metrics import steps_hourly_from_intraday
+
+    cursor = conn.execute("SELECT date, data FROM days ORDER BY date")
+    while True:
+        rows = cursor.fetchmany(50)
+        if not rows:
+            break
+        intraday_rows: list[tuple[str, str, str, str]] = []
+        day_updates: list[tuple[str, str]] = []
+        for row in rows:
+            date_key = row["date"]
+            try:
+                data = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            hr_intraday: list[Any] = []
+            steps_intraday: list[Any] = []
+            changed = False
+            heart = data.get("heart")
+            if isinstance(heart, dict) and "hr_intraday" in heart:
+                raw_hr = heart.pop("hr_intraday")
+                if isinstance(raw_hr, list):
+                    hr_intraday = raw_hr
+                changed = True
+            activity = data.get("activity")
+            if isinstance(activity, dict) and "steps_intraday" in activity:
+                raw_steps = activity.pop("steps_intraday")
+                if isinstance(raw_steps, list):
+                    steps_intraday = raw_steps
+                changed = True
+            steps_hourly = steps_hourly_from_intraday(steps_intraday)
+            intraday_rows.append(
+                (
+                    date_key,
+                    json.dumps(_json_safe_value(hr_intraday), ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(_json_safe_value(steps_intraday), ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(steps_hourly, ensure_ascii=False, separators=(",", ":")),
+                )
+            )
+            if changed:
+                day_updates.append(
+                    (json.dumps(_json_safe_value(data), ensure_ascii=False), date_key)
+                )
+        if intraday_rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO day_intraday (date, hr_intraday, steps_intraday, steps_hourly) "
+                "VALUES (?, ?, ?, ?)",
+                intraday_rows,
+            )
+        if day_updates:
+            conn.executemany("UPDATE days SET data = ? WHERE date = ?", day_updates)
+
+
+MIGRATION_HOOKS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    10: _backfill_day_intraday,
+}
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -243,6 +330,9 @@ def migrate(conn: sqlite3.Connection) -> None:
                 if alter_match and _column_exists(conn, alter_match.group(1), alter_match.group(2)):
                     continue
                 conn.execute(stmt)
+            hook = MIGRATION_HOOKS.get(version)
+            if hook is not None:
+                hook(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
                 (str(version),),

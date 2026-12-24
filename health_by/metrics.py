@@ -538,21 +538,49 @@ def sleep_debt(days: list[dict], need_minutes: float = 480, window: int = 7) -> 
 # ---------- 活动节律 ----------
 
 
-def hourly_activity(days: list[dict], hours: int = 24) -> list[float | None]:
+def steps_hourly_from_intraday(
+    steps_intraday: Iterable[dict[str, Any]] | None,
+    hours: int = 24,
+) -> list[float | None]:
+    """将单日分时步数聚合为按小时步数数组（无记录的小时为 None，有 0 步记录为 0.0）。"""
+    day_totals: list[float | None] = [None] * hours
+    for point in steps_intraday or ():
+        if not isinstance(point, dict):
+            continue
+        raw_time = str(point.get("time") or "")
+        if len(raw_time) < 2 or not raw_time[:2].isdigit():
+            continue
+        hour = int(raw_time[:2])
+        value = to_float(point.get("value"))
+        if value is None or not (0 <= hour < hours):
+            continue
+        day_totals[hour] = value if day_totals[hour] is None else day_totals[hour] + value
+    return day_totals
+
+
+def hourly_activity(
+    days: list[dict],
+    hours: int = 24,
+    *,
+    steps_hourly: dict[str, list[float | None]] | None = None,
+) -> list[float | None]:
     totals = [0.0] * hours
     counts = [0] * hours
     for day in days:
-        day_totals: dict[int, float] = {}
-        for point in (day.get("activity") or {}).get("steps_intraday") or []:
-            raw_time = str(point.get("time") or "")
-            if len(raw_time) < 2 or not raw_time[:2].isdigit():
+        day_hourly: list[float | None] | None = None
+        raw_intraday = (day.get("activity") or {}).get("steps_intraday")
+        if raw_intraday:
+            day_hourly = steps_hourly_from_intraday(raw_intraday, hours=hours)
+        elif steps_hourly is not None:
+            date_key = day.get("date")
+            if isinstance(date_key, str) and date_key in steps_hourly:
+                day_hourly = steps_hourly[date_key]
+        if day_hourly is None:
+            continue
+        for hour, raw_value in enumerate(day_hourly[:hours]):
+            value = to_float(raw_value)
+            if value is None:
                 continue
-            hour = int(raw_time[:2])
-            value = to_float(point.get("value"))
-            if value is None or not (0 <= hour < hours):
-                continue
-            day_totals[hour] = day_totals.get(hour, 0.0) + value
-        for hour, value in day_totals.items():
             totals[hour] += value
             counts[hour] += 1
     return [round(totals[h] / counts[h]) if counts[h] else None for h in range(hours)]

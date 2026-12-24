@@ -39,6 +39,7 @@ def build_insights(
     window_days: int = INSIGHTS_DAYS_DEFAULT,
     include_hidden: bool = False,
     history_days: list[dict] | None = None,
+    steps_hourly: dict[str, list[float | None]] | None = None,
 ) -> dict[str, Any]:
     """汇总分析结果。
 
@@ -70,7 +71,7 @@ def build_insights(
     dates = [row["date"] for row in series]
     recovery = _recovery(full_series, full_days, goals or {})
     load = _load(full_series, full_days)
-    rhythm = _rhythm(full_days)
+    rhythm = _rhythm(full_days, steps_hourly=steps_hourly)
     coverage = _coverage(series, valid_days, window_days)
     weekday_rows = _weekday(series)
     correlations, correlations_tested, correlations_kept, correlations_rejected = _correlations(
@@ -120,7 +121,7 @@ def build_insights(
         "weekday_summary": _weekday_summary(weekday_rows),
         "band_outside": _band_outside(band_series, bands),
         "bands_outside": _band_outside_by_metric(band_series, bands),
-        "heatmap": _heatmap(valid_days),
+        "heatmap": _heatmap(valid_days, steps_hourly=steps_hourly),
         "bands": bands,
         "timing": _timing(series),
         "achievements": _achievements(series),

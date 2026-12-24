@@ -301,3 +301,103 @@ def test_migrate_recovers_from_half_applied_legacy_v5_column(tmp_path):
         assert version == SCHEMA_VERSION
     finally:
         conn.close()
+
+
+def test_migrate_v9_to_v10_splits_intraday_and_backfills_hourly(tmp_path):
+    """v9 -> v10 迁移应把 hr_intraday/steps_intraday 迁入 day_intraday，精简 days.data 并预聚合 steps_hourly。"""
+    from health_by import storage
+    from health_by.models import ActivityDay, HeartDay, TimePoint
+
+    conn = _build_legacy_database(tmp_path / "v9.db", 9)
+    try:
+        hr_pts = [TimePoint(f"{m // 60:02d}:{m % 60:02d}", float(60 + (m % 30))) for m in range(1440)]
+        step_pts = [
+            TimePoint(f"{m // 60:02d}:{m % 60:02d}", 0.0 if m // 60 == 3 else float((m % 10) + 1))
+            for m in range(1440)
+            if m // 60 != 4  # 04 时缺测（None），03 时全为 0（0.0）
+        ]
+        snap = DaySnapshot(
+            date="2026-10-20",
+            source="google-health",
+            generated_at="2026-10-20T00:00:00Z",
+            activity=ActivityDay(steps=9000, steps_intraday=step_pts),
+            heart=HeartDay(resting_hr=55, hr_intraday=hr_pts),
+        )
+        full_json = json.dumps(snap.to_dict(), ensure_ascii=False)
+        before_bytes = len(full_json.encode("utf-8"))
+        assert before_bytes > 80_000
+        conn.execute(
+            "INSERT INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
+            (snap.date, snap.source, snap.generated_at, full_json),
+        )
+        conn.commit()
+
+        migrate(conn)
+
+        version = int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"])
+        assert version == SCHEMA_VERSION
+
+        compact_raw = conn.execute("SELECT data FROM days WHERE date = ?", (snap.date,)).fetchone()["data"]
+        after_bytes = len(compact_raw.encode("utf-8"))
+        assert after_bytes < 5_000
+        compact = json.loads(compact_raw)
+        assert "hr_intraday" not in compact["heart"]
+        assert "steps_intraday" not in compact["activity"]
+
+        intraday_row = conn.execute(
+            "SELECT hr_intraday, steps_intraday, steps_hourly FROM day_intraday WHERE date = ?",
+            (snap.date,),
+        ).fetchone()
+        assert intraday_row is not None
+        assert len(json.loads(intraday_row["hr_intraday"])) == 1440
+        assert len(json.loads(intraday_row["steps_intraday"])) == 1380
+        hourly = json.loads(intraday_row["steps_hourly"])
+        assert len(hourly) == 24
+        assert hourly[3] == 0.0
+        assert hourly[4] is None
+        assert hourly[0] == sum((m % 10) + 1 for m in range(60))
+
+        # get_day 仍返回完整 DaySnapshot 字典
+        assert storage.get_day(conn, snap.date) == snap.to_dict()
+    finally:
+        conn.close()
+
+
+def test_migrate_v10_backfill_rolls_back_atomically_on_error(tmp_path, monkeypatch):
+    """v10 回填中途失败必须整段回滚：不留 day_intraday 表、不改 days.data、不推进版本。"""
+    import pytest
+    from health_by import db as db_module
+    from health_by.models import ActivityDay, HeartDay, TimePoint
+
+    conn = _build_legacy_database(tmp_path / "v9_fail.db", 9)
+    try:
+        snap = DaySnapshot(
+            date="2026-10-21",
+            source="google-health",
+            generated_at="2026-10-21T00:00:00Z",
+            activity=ActivityDay(steps=5000, steps_intraday=[TimePoint("08:00", 120.0)]),
+            heart=HeartDay(resting_hr=58, hr_intraday=[TimePoint("08:00", 72.0)]),
+        )
+        full_json = json.dumps(snap.to_dict(), ensure_ascii=False)
+        conn.execute(
+            "INSERT INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
+            (snap.date, snap.source, snap.generated_at, full_json),
+        )
+        conn.commit()
+
+        def failing_hook(_conn):
+            _conn.execute("UPDATE days SET data = '{}' WHERE date = ?", (snap.date,))
+            raise RuntimeError("simulated backfill failure")
+
+        monkeypatch.setitem(db_module.MIGRATION_HOOKS, 10, failing_hook)
+        with pytest.raises(RuntimeError, match="simulated backfill failure"):
+            migrate(conn)
+
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "day_intraday" not in tables
+        version = int(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"])
+        assert version == 9
+        still_full = conn.execute("SELECT data FROM days WHERE date = ?", (snap.date,)).fetchone()["data"]
+        assert still_full == full_json
+    finally:
+        conn.close()

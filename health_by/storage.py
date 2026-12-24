@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
+from .metrics import steps_hourly_from_intraday
 from .models import DaySnapshot, metric_values
 from .providers.base import RawDay
 from .util import shift_iso, utc_now_iso
@@ -220,18 +221,102 @@ def compress_raw_days(
     }
 
 
+def _split_intraday(day_dict: dict[str, Any]) -> tuple[dict[str, Any], list[Any], list[Any]]:
+    """浅拷贝并剥离 heart.hr_intraday 与 activity.steps_intraday，返回 (精简快照, hr数组, steps数组)。"""
+    compact = dict(day_dict)
+    hr_intraday: list[Any] = []
+    steps_intraday: list[Any] = []
+    heart = compact.get("heart")
+    if isinstance(heart, dict):
+        heart_copy = dict(heart)
+        raw_hr = heart_copy.pop("hr_intraday", None)
+        if isinstance(raw_hr, list):
+            hr_intraday = raw_hr
+        compact["heart"] = heart_copy
+    activity = compact.get("activity")
+    if isinstance(activity, dict):
+        activity_copy = dict(activity)
+        raw_steps = activity_copy.pop("steps_intraday", None)
+        if isinstance(raw_steps, list):
+            steps_intraday = raw_steps
+        compact["activity"] = activity_copy
+    return compact, hr_intraday, steps_intraday
+
+
+def _parse_intraday_list(raw: Any) -> list[Any]:
+    if raw is None:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _hydrate_day_data(
+    data: dict[str, Any],
+    hr_raw: Any,
+    steps_raw: Any,
+) -> dict[str, Any]:
+    """将 day_intraday 中的数组重新挂载到完整日快照字典上。"""
+    if not isinstance(data, dict):
+        return data
+    if hr_raw is not None:
+        hr_list = _parse_intraday_list(hr_raw)
+        if isinstance(data.get("heart"), dict):
+            data["heart"]["hr_intraday"] = hr_list
+        elif hr_list:
+            data["heart"] = {"hr_intraday": hr_list}
+    elif isinstance(data.get("heart"), dict) and "hr_intraday" not in data["heart"]:
+        data["heart"]["hr_intraday"] = []
+
+    if steps_raw is not None:
+        steps_list = _parse_intraday_list(steps_raw)
+        if isinstance(data.get("activity"), dict):
+            data["activity"]["steps_intraday"] = steps_list
+        elif steps_list:
+            data["activity"] = {"steps_intraday": steps_list}
+    elif isinstance(data.get("activity"), dict) and "steps_intraday" not in data["activity"]:
+        data["activity"]["steps_intraday"] = []
+
+    return data
+
+
+def _upsert_day_intraday(
+    conn: sqlite3.Connection,
+    date: str,
+    hr_intraday: list[Any],
+    steps_intraday: list[Any],
+) -> None:
+    safe_hr = json_safe(hr_intraday)
+    safe_steps = json_safe(steps_intraday)
+    steps_hourly = steps_hourly_from_intraday(safe_steps)
+    conn.execute(
+        "INSERT OR REPLACE INTO day_intraday (date, hr_intraday, steps_intraday, steps_hourly) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            date,
+            json.dumps(safe_hr, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(safe_steps, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(steps_hourly, ensure_ascii=False, separators=(",", ":")),
+        ),
+    )
+
+
 def replace_normalized_day(
     conn: sqlite3.Connection,
     day: DaySnapshot,
     *,
     raw_payload: Any | None = None,
 ) -> None:
-    """用重译后的日快照覆盖归一化层（days / daily_metrics / raw_measure_dates），不改 raw_days。"""
+    """用重译后的日快照覆盖归一化层（days / day_intraday / daily_metrics / raw_measure_dates），不改 raw_days。"""
+    compact, hr_intraday, steps_intraday = _split_intraday(day.to_dict())
     with conn:
         conn.execute(
             "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
-            (day.date, day.source, day.generated_at, json.dumps(json_safe(day.to_dict()), ensure_ascii=False)),
+            (day.date, day.source, day.generated_at, json.dumps(json_safe(compact), ensure_ascii=False)),
         )
+        _upsert_day_intraday(conn, day.date, hr_intraday, steps_intraday)
         conn.execute("DELETE FROM daily_metrics WHERE date = ?", (day.date,))
         for metric, value in metric_values(day).items():
             conn.execute(
@@ -252,27 +337,54 @@ def store_day(
     replace: bool = False,
     commit: bool = True,
 ) -> None:
-    """写入归一化日数据 + 指标行 + 原始留档（默认单事务，也可并入调用方外层事务）。
+    """写入归一化日数据 + 分时数组 + 指标行 + 原始留档（默认单事务，也可并入调用方外层事务）。
 
     同源重同步默认按字段及原始顶层 job key 合并，避免部分失败抹掉已有字段；
     来源变化或显式指定 `replace=True`（如离线导入 `--overwrite`）时整日替换，
     防止旧来源或旧导入的残留字段混入。
     """
     with conn if commit else nullcontext():
-        incoming = day.to_dict()
+        incoming_compact, incoming_hr, incoming_steps = _split_intraday(day.to_dict())
         row = conn.execute("SELECT source, data FROM days WHERE date = ?", (day.date,)).fetchone()
         source_changed = row is not None and row["source"] != day.source
         should_replace = replace or source_changed
-        merged = incoming
+        merged = incoming_compact
+        final_hr = incoming_hr
+        final_steps = incoming_steps
         if row is not None and not should_replace:
+            existing_inline_hr: list[Any] = []
+            existing_inline_steps: list[Any] = []
             try:
-                merged = merge_day_dict(json.loads(row["data"]), incoming)
+                existing_parsed = json.loads(row["data"])
+                if isinstance(existing_parsed, dict):
+                    existing_compact, existing_inline_hr, existing_inline_steps = _split_intraday(existing_parsed)
+                    merged = merge_day_dict(existing_compact, incoming_compact)
             except json.JSONDecodeError:
-                merged = incoming
+                merged = incoming_compact
+            if not incoming_hr or not incoming_steps:
+                intraday_row = conn.execute(
+                    "SELECT hr_intraday, steps_intraday FROM day_intraday WHERE date = ?",
+                    (day.date,),
+                ).fetchone()
+                existing_hr = (
+                    _parse_intraday_list(intraday_row["hr_intraday"])
+                    if intraday_row is not None
+                    else existing_inline_hr
+                )
+                existing_steps = (
+                    _parse_intraday_list(intraday_row["steps_intraday"])
+                    if intraday_row is not None
+                    else existing_inline_steps
+                )
+                if not incoming_hr and existing_hr:
+                    final_hr = existing_hr
+                if not incoming_steps and existing_steps:
+                    final_steps = existing_steps
         conn.execute(
             "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
             (day.date, day.source, day.generated_at, json.dumps(json_safe(merged), ensure_ascii=False)),
         )
+        _upsert_day_intraday(conn, day.date, final_hr, final_steps)
         # 同源保留缺失指标；跨源或显式覆盖必须清除旧指标，不能把旧值当成新数据。
         if should_replace:
             conn.execute("DELETE FROM daily_metrics WHERE date = ?", (day.date,))
@@ -303,8 +415,15 @@ def store_day(
 
 
 def get_day(conn: sqlite3.Connection, date: str) -> dict | None:
-    row = conn.execute("SELECT data FROM days WHERE date = ?", (date,)).fetchone()
-    return json.loads(row["data"]) if row else None
+    row = conn.execute(
+        "SELECT d.data, i.hr_intraday, i.steps_intraday "
+        "FROM days d LEFT JOIN day_intraday i ON i.date = d.date "
+        "WHERE d.date = ?",
+        (date,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _hydrate_day_data(json.loads(row["data"]), row["hr_intraday"], row["steps_intraday"])
 
 
 def latest_day_date(conn: sqlite3.Connection) -> str | None:
@@ -351,13 +470,35 @@ def get_trends(conn: sqlite3.Connection, end_date: str, days: int) -> list[dict[
 
 
 def get_day_window(conn: sqlite3.Connection, end_date: str, days: int) -> list[dict[str, Any]]:
-    """[end_date-days+1, end_date] 内的完整日快照（升序，仅包含已有数据的日期）。"""
+    """[end_date-days+1, end_date] 内的精简日快照（升序，不含分钟级数组，仅包含已有数据的日期）。"""
     start = shift_iso(end_date, -(days - 1))
     rows = conn.execute(
         "SELECT data FROM days WHERE date >= ? AND date <= ? ORDER BY date",
         (start, end_date),
     ).fetchall()
     return [json.loads(row["data"]) for row in rows]
+
+
+def get_steps_hourly_window(
+    conn: sqlite3.Connection,
+    end_date: str,
+    days: int,
+) -> dict[str, list[float | None]]:
+    """[end_date-days+1, end_date] 内每日预聚合的 24 小时步数数组（按日期映射）。"""
+    start = shift_iso(end_date, -(days - 1))
+    rows = conn.execute(
+        "SELECT date, steps_hourly FROM day_intraday WHERE date >= ? AND date <= ? ORDER BY date",
+        (start, end_date),
+    ).fetchall()
+    out: dict[str, list[float | None]] = {}
+    for row in rows:
+        try:
+            parsed = json.loads(row["steps_hourly"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(parsed, list):
+            out[row["date"]] = parsed
+    return out
 
 
 # ---------- sync runs ----------
@@ -486,8 +627,14 @@ def pop_oauth_state(conn: sqlite3.Connection, state: str) -> dict | None:
 
 def export_all(conn: sqlite3.Connection) -> dict[str, Any]:
     days = {}
-    for row in conn.execute("SELECT date, data FROM days ORDER BY date"):
-        days[row["date"]] = json.loads(row["data"])
+    for row in conn.execute(
+        "SELECT d.date, d.data, i.hr_intraday, i.steps_intraday "
+        "FROM days d LEFT JOIN day_intraday i ON i.date = d.date "
+        "ORDER BY d.date"
+    ):
+        days[row["date"]] = _hydrate_day_data(
+            json.loads(row["data"]), row["hr_intraday"], row["steps_intraday"]
+        )
     raw_days = {}
     for row in conn.execute("SELECT date, payload FROM raw_days ORDER BY date"):
         raw_days[row["date"]] = decode_raw_payload(row["payload"])
@@ -513,13 +660,20 @@ def iter_export_json(conn: sqlite3.Connection) -> Iterator[str]:
     yield json.dumps(load_settings(conn), ensure_ascii=False)
     yield ',"days":{'
     first = True
-    for row in conn.execute("SELECT date, data FROM days ORDER BY date"):
+    for row in conn.execute(
+        "SELECT d.date, d.data, i.hr_intraday, i.steps_intraday "
+        "FROM days d LEFT JOIN day_intraday i ON i.date = d.date "
+        "ORDER BY d.date"
+    ):
         if not first:
             yield ","
         first = False
         yield json.dumps(row["date"], ensure_ascii=False)
         yield ":"
-        yield json.dumps(json_safe(json.loads(row["data"])), ensure_ascii=False)
+        hydrated = _hydrate_day_data(
+            json.loads(row["data"]), row["hr_intraday"], row["steps_intraday"]
+        )
+        yield json.dumps(json_safe(hydrated), ensure_ascii=False)
     yield '},"raw_days":{'
     first = True
     for row in conn.execute("SELECT date, payload FROM raw_days ORDER BY date"):
@@ -571,6 +725,7 @@ def delete_all_data(conn: sqlite3.Connection) -> int:
         )
         for table in (
             "days",
+            "day_intraday",
             "daily_metrics",
             "raw_days",
             "raw_measure_dates",

@@ -898,3 +898,34 @@ def test_gzip_encoded_ai_responses_succeed_across_all_endpoints(ai_app, api, mon
     analyze_resp = api.post("/api/v1/ai/analyze", json={"date": iso_today()})
     assert analyze_resp.status_code == 200, analyze_resp.text
     assert str(snapshot.activity.steps) in analyze_resp.json()["content"]["phenomenon"]
+
+
+def test_single_day_analyze_reads_selected_day_once_without_get_day(ai_app, api, monkeypatch):
+    """单日 AI 分析必须复用 65 天精简窗口，不再调用 storage.get_day 或重复读取选中日。"""
+    configure(api)
+    day = iso_today()
+    ai_app.state.engine.sync_days(iso_range(day, 35))
+
+    get_day_calls: list[str] = []
+    window_calls: list[tuple[str, int]] = []
+    real_get_day = storage.get_day
+    real_get_day_window = storage.get_day_window
+
+    def spy_get_day(conn, target_date):
+        get_day_calls.append(target_date)
+        return real_get_day(conn, target_date)
+
+    def spy_get_day_window(conn, end_date, days):
+        window_calls.append((end_date, days))
+        return real_get_day_window(conn, end_date, days)
+
+    monkeypatch.setattr(storage, "get_day", spy_get_day)
+    monkeypatch.setattr(storage, "get_day_window", spy_get_day_window)
+    mock_model(monkeypatch, lambda request: good_reply())
+
+    resp = api.post("/api/v1/ai/analyze", json={"date": day})
+    assert resp.status_code == 200, resp.text
+    assert get_day_calls == []
+    assert len(window_calls) == 1
+    assert window_calls[0][0] == day
+    assert window_calls[0][1] == 65

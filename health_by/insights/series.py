@@ -196,8 +196,12 @@ def _weekday(series: list[dict]) -> list[dict]:
     return out
 
 
-def _heatmap(days: list[dict]) -> list[list[float | None]]:
-    """周一..周日 × 0..23 时的平均步数（按已存档的分时步数）。"""
+def _heatmap(
+    days: list[dict],
+    *,
+    steps_hourly: dict[str, list[float | None]] | None = None,
+) -> list[list[float | None]]:
+    """周一..周日 × 0..23 时的平均步数（按已存档的分时步数或预聚合小时步数）。"""
     totals = [[0.0] * 24 for _ in range(7)]
     counts = [[0] * 24 for _ in range(7)]
     for day in days:
@@ -206,17 +210,20 @@ def _heatmap(days: list[dict]) -> list[list[float | None]]:
             weekday = date_type.fromisoformat(str(date_value)).weekday()
         except (TypeError, ValueError):
             continue
-        hourly: dict[int, float] = {}
-        for point in (day.get("activity") or {}).get("steps_intraday") or []:
-            time_value = str(point.get("time") or "")
-            if len(time_value) < 2 or not time_value[:2].isdigit():
+        day_hourly: list[float | None] | None = None
+        raw_intraday = (day.get("activity") or {}).get("steps_intraday")
+        if raw_intraday:
+            day_hourly = metrics.steps_hourly_from_intraday(raw_intraday, hours=24)
+        elif steps_hourly is not None:
+            date_key = str(date_value)
+            if date_key in steps_hourly:
+                day_hourly = steps_hourly[date_key]
+        if day_hourly is None:
+            continue
+        for hour, raw_val in enumerate(day_hourly[:24]):
+            value = _to_float(raw_val)
+            if value is None:
                 continue
-            hour = int(time_value[:2])
-            value = _to_float(point.get("value"))
-            if value is None or not (0 <= hour < 24):
-                continue
-            hourly[hour] = hourly.get(hour, 0.0) + value
-        for hour, value in hourly.items():
             totals[weekday][hour] += value
             counts[weekday][hour] += 1
     return [

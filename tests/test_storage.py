@@ -317,3 +317,100 @@ def test_recovered_resync_clears_stale_coverage_errors_and_empty_raw_indexed_onc
     monkeypatch.setattr(storage, "decode_raw_payload", spy_decode)
     assert cov_module.index_raw_dates(conn) == 0
     assert decode_calls == []
+
+
+def test_intraday_split_resync_merge_replace_export_and_clear(conn):
+    """验证分时数组拆分存储、同源局部重同步保留、replace/跨源覆盖、导出回拼与全量清空。"""
+    from health_by.models import HeartDay, TimePoint
+
+    initial = DaySnapshot(
+        date=DAY,
+        source="google-health",
+        generated_at="2026-10-15T10:00:00Z",
+        activity=ActivityDay(
+            steps=4200,
+            steps_intraday=[TimePoint("08:15", 300.0), TimePoint("08:45", 200.0), TimePoint("03:00", 0.0)],
+        ),
+        heart=HeartDay(
+            resting_hr=56,
+            hr_intraday=[TimePoint("08:15", 74.0), TimePoint("08:45", 82.0)],
+        ),
+    )
+    storage.store_day(conn, initial, RawDay(DAY, "google-health", initial.generated_at, {"steps": 4200}))
+
+    # days.data 不含分时数组，get_day_window 返回精简快照，get_day 返回完整快照
+    raw_blob = json.loads(conn.execute("SELECT data FROM days WHERE date = ?", (DAY,)).fetchone()["data"])
+    assert "hr_intraday" not in raw_blob["heart"]
+    assert "steps_intraday" not in raw_blob["activity"]
+    window = storage.get_day_window(conn, DAY, 1)
+    assert len(window) == 1
+    assert "hr_intraday" not in window[0]["heart"]
+    assert "steps_intraday" not in window[0]["activity"]
+    assert storage.get_day(conn, DAY) == initial.to_dict()
+
+    hourly = storage.get_steps_hourly_window(conn, DAY, 1)
+    assert hourly[DAY][8] == 500.0
+    assert hourly[DAY][3] == 0.0
+    assert hourly[DAY][9] is None
+
+    # 同源部分重同步传空数组：必须保留已有 hr_intraday / steps_intraday / steps_hourly
+    partial = DaySnapshot(
+        date=DAY,
+        source="google-health",
+        generated_at="2026-10-15T11:00:00Z",
+        activity=ActivityDay(steps=4500, steps_intraday=[]),
+        heart=HeartDay(resting_hr=56, hr_intraday=[]),
+    )
+    storage.store_day(conn, partial, RawDay(DAY, "google-health", partial.generated_at, {}))
+    after_partial = storage.get_day(conn, DAY)
+    assert after_partial["activity"]["steps"] == 4500
+    assert after_partial["activity"]["steps_intraday"] == initial.to_dict()["activity"]["steps_intraday"]
+    assert after_partial["heart"]["hr_intraday"] == initial.to_dict()["heart"]["hr_intraday"]
+    assert storage.get_steps_hourly_window(conn, DAY, 1)[DAY][8] == 500.0
+
+    # export_all 与 iter_export_json 均包含完整分时数组
+    exported_all = storage.export_all(conn)
+    exported_stream = json.loads("".join(storage.iter_export_json(conn)))
+    assert exported_all["days"][DAY] == after_partial
+    assert exported_stream["days"][DAY] == after_partial
+
+    # replace=True 显式覆盖空数组：必须清空旧分时数组
+    replaced = DaySnapshot(
+        date=DAY,
+        source="google-health",
+        generated_at="2026-10-15T12:00:00Z",
+        activity=ActivityDay(steps=1000, steps_intraday=[]),
+        heart=HeartDay(resting_hr=60, hr_intraday=[]),
+    )
+    storage.store_day(conn, replaced, RawDay(DAY, "google-health", replaced.generated_at, {}), replace=True)
+    assert storage.get_day(conn, DAY) == replaced.to_dict()
+    assert storage.get_steps_hourly_window(conn, DAY, 1)[DAY] == [None] * 24
+
+    # replace_normalized_day 写入新分时数组
+    retranslated = DaySnapshot(
+        date=DAY,
+        source="google-health",
+        generated_at="2026-10-15T13:00:00Z",
+        activity=ActivityDay(steps=2000, steps_intraday=[TimePoint("14:00", 750.0)]),
+        heart=HeartDay(resting_hr=58, hr_intraday=[TimePoint("14:00", 90.0)]),
+    )
+    storage.replace_normalized_day(conn, retranslated)
+    assert storage.get_day(conn, DAY) == retranslated.to_dict()
+    assert storage.get_steps_hourly_window(conn, DAY, 1)[DAY][14] == 750.0
+
+    # 跨源写入空数组：必须覆盖旧分时数组
+    other_source = DaySnapshot(
+        date=DAY,
+        source="synthetic",
+        generated_at="2026-10-15T14:00:00Z",
+        activity=ActivityDay(steps=3000, steps_intraday=[]),
+        heart=HeartDay(resting_hr=59, hr_intraday=[]),
+    )
+    storage.store_day(conn, other_source, RawDay(DAY, "synthetic", other_source.generated_at, {}))
+    assert storage.get_day(conn, DAY) == other_source.to_dict()
+    assert storage.get_steps_hourly_window(conn, DAY, 1)[DAY] == [None] * 24
+
+    # delete_all_data 必须同步清空 day_intraday
+    assert conn.execute("SELECT COUNT(*) FROM day_intraday").fetchone()[0] == 1
+    storage.delete_all_data(conn)
+    assert conn.execute("SELECT COUNT(*) FROM day_intraday").fetchone()[0] == 0
