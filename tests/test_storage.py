@@ -317,3 +317,125 @@ def test_recovered_resync_clears_stale_coverage_errors_and_empty_raw_indexed_onc
     monkeypatch.setattr(storage, "decode_raw_payload", spy_decode)
     assert cov_module.index_raw_dates(conn) == 0
     assert decode_calls == []
+
+
+def test_iter_export_json_matches_export_all_across_raw_payload_formats(conn, monkeypatch):
+    """iter_export_json 在 zlib BLOB、纯文本、未压缩 bytes、zlib+b64 四种格式下均与 export_all 一致。"""
+    import base64
+    import zlib
+
+    monkeypatch.setattr(storage, "utc_now_iso", lambda: "2026-10-30T00:00:00+00:00")
+
+    d_zlib = DAY
+    d_text = shift_iso(DAY, -1)
+    d_bytes = shift_iso(DAY, -2)
+    d_b64 = shift_iso(DAY, -3)
+
+    # 1. 现代 zlib BLOB
+    _store_synthetic_days(conn, [d_zlib])
+
+    # 2. 历史未压缩 JSON 文本
+    text_payload = {"stepsDaily": {"steps": 1234}, "note": "中文 UTF-8"}
+    snap_text = DaySnapshot(d_text, "synthetic", "2026-10-30T00:00:00Z", activity=ActivityDay(steps=1234))
+    storage.store_day(conn, snap_text, RawDay(d_text, "synthetic", snap_text.generated_at, text_payload))
+    conn.execute(
+        "UPDATE raw_days SET payload = ? WHERE date = ?",
+        (json.dumps(text_payload, ensure_ascii=False), d_text),
+    )
+
+    # 3. 历史未压缩 UTF-8 bytes
+    bytes_payload = {"heart": {"resting": 58}, "label": "字节"}
+    snap_bytes = DaySnapshot(d_bytes, "synthetic", "2026-10-30T00:00:00Z", activity=ActivityDay(steps=2345))
+    storage.store_day(conn, snap_bytes, RawDay(d_bytes, "synthetic", snap_bytes.generated_at, bytes_payload))
+    conn.execute(
+        "UPDATE raw_days SET payload = ? WHERE date = ?",
+        (json.dumps(bytes_payload, ensure_ascii=False).encode("utf-8"), d_bytes),
+    )
+
+    # 4. 历史 zlib+b64: 字符串
+    b64_payload = {"sleepRaw": [{"minutes": 420}], "tag": "b64-压缩"}
+    snap_b64 = DaySnapshot(d_b64, "synthetic", "2026-10-30T00:00:00Z", activity=ActivityDay(steps=3456))
+    storage.store_day(conn, snap_b64, RawDay(d_b64, "synthetic", snap_b64.generated_at, b64_payload))
+    b64_encoded = "zlib+b64:" + base64.b64encode(
+        zlib.compress(json.dumps(b64_payload, ensure_ascii=False).encode("utf-8"))
+    ).decode("ascii")
+    conn.execute("UPDATE raw_days SET payload = ? WHERE date = ?", (b64_encoded, d_b64))
+    conn.commit()
+
+    exported_text = "".join(storage.iter_export_json(conn))
+    exported = json.loads(exported_text)
+    assert exported == storage.export_all(conn)
+    assert exported["raw_days"][d_text] == text_payload
+    assert exported["raw_days"][d_bytes] == bytes_payload
+    assert exported["raw_days"][d_b64] == b64_payload
+
+
+def test_iter_export_json_sanitizes_legacy_non_finite_and_preserves_literal_strings(conn):
+    """历史行中残留的裸 NaN / ±Infinity 应安全回退为 null，而普通字符串中的同名子串应保持原值。"""
+    import zlib
+
+    d_legacy = DAY
+    d_string = shift_iso(DAY, -1)
+
+    conn.execute(
+        "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
+        (d_legacy, "synthetic", "2026-10-30T00:00:00Z", '{"date":"2026-10-15","heart":{"resting_hr":NaN,"max_hr":Infinity,"min_hr":-Infinity}}'),
+    )
+    legacy_raw_blob = zlib.compress(b'{"v":NaN,"pos":Infinity,"neg":-Infinity,"ok":42}')
+    conn.execute(
+        "INSERT OR REPLACE INTO raw_days (date, source, fetched_at, payload) VALUES (?, ?, ?, ?)",
+        (d_legacy, "synthetic", "2026-10-30T00:00:00Z", legacy_raw_blob),
+    )
+
+    conn.execute(
+        "INSERT OR REPLACE INTO days (date, source, generated_at, data) VALUES (?, ?, ?, ?)",
+        (d_string, "synthetic", "2026-10-30T00:00:00Z", '{"date":"2026-10-14","note":"NaN and Infinity literal"}'),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO raw_days (date, source, fetched_at, payload) VALUES (?, ?, ?, ?)",
+        (d_string, "synthetic", "2026-10-30T00:00:00Z", '{"label":"Infinity","other":"NaN"}'),
+    )
+    conn.commit()
+
+    exported_text = "".join(storage.iter_export_json(conn))
+
+    def _reject_non_finite(token: str):
+        raise ValueError(f"Non-finite JSON constant emitted: {token}")
+
+    parsed = json.loads(exported_text, parse_constant=_reject_non_finite)
+    assert parsed["days"][d_legacy]["heart"] == {"resting_hr": None, "max_hr": None, "min_hr": None}
+    assert parsed["raw_days"][d_legacy] == {"v": None, "pos": None, "neg": None, "ok": 42}
+    assert parsed["days"][d_string]["note"] == "NaN and Infinity literal"
+    assert parsed["raw_days"][d_string] == {"label": "Infinity", "other": "NaN"}
+
+
+def test_iter_export_json_streams_clean_rows_without_json_loads_or_json_safe(conn, monkeypatch):
+    """干净的现代行应直接流式透传，不触发 json_safe 或对 days/raw_days 的 json.loads。"""
+    _store_synthetic_days(conn, [shift_iso(DAY, -1), DAY])
+    # 清空 settings / sync_runs 以确认整个 iter_export_json 过程对干净行完全不调用 json.loads / json_safe
+    conn.execute("DELETE FROM settings")
+    conn.execute("DELETE FROM sync_runs")
+    conn.commit()
+
+    expected = storage.export_all(conn)
+
+    def _fail_json_safe(*args, **kwargs):
+        raise AssertionError("json_safe should not be called for clean stored rows")
+
+    def _fail_json_loads(*args, **kwargs):
+        raise AssertionError("json.loads should not be called for clean stored rows")
+
+    def _fail_decode_raw(*args, **kwargs):
+        raise AssertionError("decode_raw_payload should not be called by iter_export_json")
+
+    monkeypatch.setattr(storage, "json_safe", _fail_json_safe)
+    monkeypatch.setattr(storage.json, "loads", _fail_json_loads)
+    monkeypatch.setattr(storage, "decode_raw_payload", _fail_decode_raw)
+
+    exported_text = "".join(storage.iter_export_json(conn))
+
+    monkeypatch.undo()
+    exported = json.loads(exported_text)
+    assert exported["days"] == expected["days"]
+    assert exported["raw_days"] == expected["raw_days"]
+
